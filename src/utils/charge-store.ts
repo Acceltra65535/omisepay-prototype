@@ -24,6 +24,8 @@ export interface StoredChargeEntry {
   authorized?: boolean | undefined;
   failureCode?: string | null | undefined;
   failureMessage?: string | null | undefined;
+  invoiceEmailStatus?: 'sending' | 'sent' | 'failed' | undefined;
+  invoiceEmailUpdatedAt?: number | undefined;
   lastWebhookEventId?: string | undefined;
 }
 
@@ -47,6 +49,7 @@ interface PersistedStorePayload {
 const DEFAULT_STORE_PATH = path.resolve(process.cwd(), 'data', 'charge-store.json');
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_WEBHOOK_EVENTS = 200;
+const INVOICE_EMAIL_LEASE_MS = 120_000;
 
 let storeFilePath = DEFAULT_STORE_PATH;
 let loadedFromDisk = false;
@@ -190,6 +193,41 @@ export function getPendingCharge(key: string): StoredChargeEntry | undefined {
   return undefined;
 }
 
+/** Claim one invoice email attempt for a paid charge. Failed and stale attempts can retry. */
+export function claimInvoiceEmail(chargeId: string): boolean {
+  ensureLoaded();
+  const entry = chargesByIdMap.get(chargeId);
+  if (!entry || entry.invoiceEmailStatus === 'sent') return false;
+  if (
+    entry.invoiceEmailStatus === 'sending' &&
+    Date.now() - (entry.invoiceEmailUpdatedAt || 0) < INVOICE_EMAIL_LEASE_MS
+  ) {
+    return false;
+  }
+
+  chargesByIdMap.set(chargeId, {
+    ...entry,
+    invoiceEmailStatus: 'sending',
+    invoiceEmailUpdatedAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  persistToDisk();
+  return true;
+}
+
+export function finishInvoiceEmail(chargeId: string, status: 'sent' | 'failed'): void {
+  ensureLoaded();
+  const entry = chargesByIdMap.get(chargeId);
+  if (!entry) return;
+  chargesByIdMap.set(chargeId, {
+    ...entry,
+    invoiceEmailStatus: status,
+    invoiceEmailUpdatedAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+  persistToDisk();
+}
+
 /**
  * Check if a webhook event ID has already been processed (idempotency guard).
  */
@@ -271,6 +309,8 @@ export function updateChargeFromWebhook(
     authorized: typeof chargeData.authorized === 'boolean' ? chargeData.authorized : existing?.authorized,
     failureCode: chargeData.failure_code ?? existing?.failureCode ?? null,
     failureMessage: chargeData.failure_message ?? existing?.failureMessage ?? null,
+    invoiceEmailStatus: existing?.invoiceEmailStatus,
+    invoiceEmailUpdatedAt: existing?.invoiceEmailUpdatedAt,
     lastWebhookEventId: eventId,
   };
 

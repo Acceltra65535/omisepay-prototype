@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "hono": "^4.12.14",
+    "nodemailer": "^10.6.1",
     "react": "~19.3.0",
     "react-dom": "~19.3.0",
     "react-server-dom-webpack": "~19.3.0",

@@ -14,6 +14,7 @@ import {
   isLiveEnvironment,
   type SupportedCurrency,
 } from '../config/omise';
+import { readSmtpConfig } from '../config/smtp';
 import {
   savePendingCharge,
   getPendingCharge,
@@ -22,8 +23,11 @@ import {
   getRecentWebhookEvents,
   getCachedCustomerIdByEmail,
   setCachedCustomerIdForEmail,
+  claimInvoiceEmail,
+  finishInvoiceEmail,
   type StoredChargeEntry,
 } from '../utils/charge-store';
+import { sendInvoiceEmail } from '../utils/invoice-email';
 import { getExchangeRates } from '../utils/fx-rates';
 import { getCountryByCode } from '../config/countries';
 import { validateAvsAddress } from '../utils/avs';
@@ -794,6 +798,63 @@ function persistChargeState(
   });
 }
 
+function scheduleInvoiceEmail(chargeData: any, entry?: StoredChargeEntry): void {
+  if (chargeData?.status !== 'successful' || chargeData?.paid !== true) return;
+  if (entry?.status && entry.status !== 'successful') return;
+
+  const smtp = readSmtpConfig(getEnvValue);
+  if (smtp.kind !== 'configured') return;
+
+  const customerEmail =
+    entry?.customerEmail ||
+    (typeof chargeData?.metadata?.customer_email === 'string'
+      ? chargeData.metadata.customer_email.trim()
+      : '');
+  if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) return;
+
+  const chargeId = typeof chargeData?.id === 'string' ? chargeData.id : '';
+  if (!chargeId || !claimInvoiceEmail(chargeId)) return;
+
+  const amountSubunits = chargeData.amount;
+  const currency = typeof chargeData.currency === 'string' ? chargeData.currency : '';
+  if (!Number.isSafeInteger(amountSubunits) || amountSubunits <= 0 || !currency) {
+    finishInvoiceEmail(chargeId, 'failed');
+    return;
+  }
+
+  const invoiceNumber =
+    entry?.invoiceNumber ||
+    (typeof chargeData?.metadata?.invoice_number === 'string'
+      ? chargeData.metadata.invoice_number
+      : chargeId);
+  const customerName =
+    entry?.customerName ||
+    (typeof chargeData?.metadata?.customer_name === 'string'
+      ? chargeData.metadata.customer_name
+      : 'Customer');
+  const description = entry?.invoiceDescription ||
+    (typeof chargeData.description === 'string' ? chargeData.description : 'Payment');
+
+  void sendInvoiceEmail(smtp, {
+    to: customerEmail,
+    customerName,
+    invoiceNumber,
+    description,
+    amountSubunits,
+    currency,
+    chargeId,
+  }).then(
+    () => finishInvoiceEmail(chargeId, 'sent'),
+    (error: unknown) => {
+      finishInvoiceEmail(chargeId, 'failed');
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : 'unknown';
+      console.warn('Invoice email delivery failed:', { chargeId, code });
+    },
+  );
+}
+
 const chargeApi = (): MiddlewareHandler => {
   return async (c, next) => {
     // ──────────────────────────────────────────
@@ -924,6 +985,7 @@ const chargeApi = (): MiddlewareHandler => {
             : finalized.chargeData;
 
           const updated = updateChargeFromWebhook(chargeForStore, event.id, event.key);
+          scheduleInvoiceEmail(chargeForStore, updated);
           console.info('Omise webhook processed:', {
             eventId: event.id,
             key: event.key,
@@ -1411,6 +1473,11 @@ const chargeApi = (): MiddlewareHandler => {
           );
         }
 
+        scheduleInvoiceEmail(
+          finalized.chargeData,
+          getPendingCharge(String(finalized.chargeData?.id || '')),
+        );
+
         return c.json(
             formatChargeResponse(finalized.chargeData, {
             clientRef: typeof client_ref === 'string' ? client_ref : undefined,
@@ -1524,6 +1591,7 @@ const chargeApi = (): MiddlewareHandler => {
           failureMessage: finalized.failureMessage,
           invoiceDescription: entry.invoiceDescription,
         });
+        scheduleInvoiceEmail(finalized.chargeData, getPendingCharge(entry.chargeId));
 
         return c.json(
             formatChargeResponse(finalized.chargeData, {
@@ -1621,6 +1689,7 @@ const chargeApi = (): MiddlewareHandler => {
           failureMessage: finalized.failureMessage,
           invoiceDescription: cached?.invoiceDescription,
         });
+        scheduleInvoiceEmail(finalized.chargeData, getPendingCharge(chargeId));
 
         return c.json(
             formatChargeResponse(finalized.chargeData, {
