@@ -18,3 +18,4 @@ docker-compose.yml
 logs/
 nginx.conf
 .agents
+.audit
