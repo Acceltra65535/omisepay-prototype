@@ -191,11 +191,11 @@ function friendlyBrandError(message: string, curr: SupportedCurrency): string {
 
 const CardBrandIcon = ({ brand }: { brand: string }) => {
   const icons: Record<string, string> = {
-    visa: '💳 Visa',
-    mastercard: '💳 Mastercard',
-    amex: '💳 Amex',
-    discover: '💳 Discover',
-    jcb: '💳 JCB',
+    visa: 'Visa',
+    mastercard: 'Mastercard',
+    amex: 'Amex',
+    discover: 'Discover',
+    jcb: 'JCB',
   };
   if (!brand) return null;
   return (
@@ -204,6 +204,51 @@ const CardBrandIcon = ({ brand }: { brand: string }) => {
     </span>
   );
 };
+
+function formatDisplayAmount(raw: string): string {
+  const parsed = parseFloat(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return '0.00';
+  return parsed.toFixed(2);
+}
+
+const UNSELECTED_COUNTRY_CONFIG: CountryConfig = {
+  code: '',
+  name: '',
+  hasStates: false,
+  stateLabel: 'State / Region',
+  postalLabel: 'Postal code',
+  postalPlaceholder: 'Postal / ZIP code',
+  postalRequired: false,
+  isAvsStrict: false,
+};
+
+const FIELD_ERROR_ELEMENT_IDS: Record<string, string> = {
+  amount: 'amount',
+  customerName: 'customer_name',
+  customerEmail: 'customer_email',
+  'customerAddress.country': 'customer-address-country',
+  'customerAddress.street1': 'customer-address-street1',
+  'customerAddress.street2': 'customer-address-street2',
+  'customerAddress.city': 'customer-address-city',
+  'customerAddress.state': 'customer-address-state',
+  'customerAddress.postalCode': 'customer-address-postal',
+  cardholderName: 'cardholder_name',
+  cardholderEmail: 'cardholder_email',
+  cardholderPhone: 'cardholder_phone',
+  cardNumber: 'card',
+  expiry: 'expiry',
+  cvc: 'cvc',
+  country: 'billing-address-country',
+  street1: 'billing-address-street1',
+  street2: 'billing-address-street2',
+  city: 'billing-address-city',
+  state: 'billing-address-state',
+  postalCode: 'billing-address-postal',
+};
+
+function fieldErrorToElementId(key: string): string | null {
+  return FIELD_ERROR_ELEMENT_IDS[key] ?? null;
+}
 
 // Dialing code helper for country
 function getCountryDialCode(countryCode: string): string {
@@ -357,6 +402,24 @@ export function generateOrderNumber(): string {
 
 type AddressField = 'country' | 'street1' | 'street2' | 'city' | 'state' | 'postalCode';
 
+interface AddressValue {
+  country: string;
+  street1: string;
+  street2: string;
+  city: string;
+  state: string;
+  postalCode: string;
+}
+
+const EMPTY_ADDRESS: AddressValue = {
+  country: '',
+  street1: '',
+  street2: '',
+  city: '',
+  state: '',
+  postalCode: '',
+};
+
 function AddressFields({
   idPrefix,
   title,
@@ -364,83 +427,233 @@ function AddressFields({
   config,
   errors,
   disabled,
+  autoCompleteSection,
+  headerAction,
   onChange,
+  onCountryChange,
 }: {
   idPrefix: string;
   title: string;
-  value: {
-    country: string;
-    street1: string;
-    street2: string;
-    city: string;
-    state: string;
-    postalCode: string;
-  };
+  value: AddressValue;
   config: CountryConfig;
   errors: Record<string, string>;
   disabled: boolean;
+  autoCompleteSection: 'shipping' | 'billing';
+  headerAction?: React.ReactNode;
   onChange: (field: AddressField, value: string) => void;
+  onCountryChange?: (countryCode: string) => void;
 }) {
   const inputClass = (field: AddressField) =>
-    `w-full rounded-lg border px-3 py-2.5 text-sm outline-none ${errors[field] ? 'border-red-400 bg-red-50' : 'border-slate-200 bg-white'} focus:border-indigo-400`;
+    `w-full rounded-xl border px-3.5 py-2.5 text-sm transition-all placeholder:text-slate-400 focus:outline-none focus:ring-2 disabled:cursor-not-allowed disabled:opacity-60 ${
+      errors[field]
+        ? 'border-red-400 bg-red-50/20 text-red-900 focus:border-red-500 focus:ring-red-100'
+        : 'border-slate-200 bg-white text-slate-800 focus:border-indigo-400 focus:ring-indigo-100'
+    }`;
 
   const selectCountry = (newCountry: string) => {
+    if (onCountryChange) {
+      onCountryChange(newCountry);
+      return;
+    }
     onChange('country', newCountry);
     onChange('state', '');
     onChange('postalCode', '');
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2">
+    <div className="space-y-3.5">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">{title}</span>
-        <div className="h-px flex-1 bg-slate-100" />
+        {headerAction}
       </div>
       <div>
         <label htmlFor={`${idPrefix}-country`} className="mb-1.5 block text-sm font-medium text-slate-700">
-          Country / Region <span className="text-red-500">*</span>
+          Country <span className="text-red-500">*</span>
         </label>
-        <select id={`${idPrefix}-country`} value={value.country} onChange={(e) => selectCountry(e.target.value)} className={inputClass('country')} disabled={disabled} autoComplete="country">
-          <option value="">Select country / region…</option>
+        <select
+          id={`${idPrefix}-country`}
+          value={value.country}
+          onChange={(e) => selectCountry(e.target.value)}
+          className={inputClass('country')}
+          disabled={disabled}
+          autoComplete={`${autoCompleteSection} country`}
+        >
+          <option value="">Select country…</option>
           <optgroup label="Popular Countries & Regions">
-            {POPULAR_COUNTRIES.map((c) => <option key={`payer-pop-${c.code}`} value={c.code}>{c.name} ({c.code})</option>)}
+            {POPULAR_COUNTRIES.map((c) => (
+              <option key={`${idPrefix}-pop-${c.code}`} value={c.code}>
+                {c.name} ({c.code})
+              </option>
+            ))}
           </optgroup>
           <optgroup label="All Countries & Regions (A-Z)">
-            {SORTED_ALL_COUNTRIES.map((c) => <option key={`payer-all-${c.code}`} value={c.code}>{c.name} ({c.code})</option>)}
+            {SORTED_ALL_COUNTRIES.map((c) => (
+              <option key={`${idPrefix}-all-${c.code}`} value={c.code}>
+                {c.name} ({c.code})
+              </option>
+            ))}
           </optgroup>
         </select>
         {errors.country && <p className="mt-1 text-xs text-red-500">{errors.country}</p>}
       </div>
-      <div>
-        <label htmlFor={`${idPrefix}-street1`} className="mb-1.5 block text-sm font-medium text-slate-700">Street Address (Line 1) <span className="text-red-500">*</span></label>
-        <input id={`${idPrefix}-street1`} value={value.street1} onChange={(e) => onChange('street1', e.target.value)} className={inputClass('street1')} placeholder="Building / house number and street" autoComplete="address-line1" maxLength={50} disabled={disabled} />
-        {errors.street1 && <p className="mt-1 text-xs text-red-500">{errors.street1}</p>}
-      </div>
-      <div>
-        <label htmlFor={`${idPrefix}-street2`} className="mb-1.5 block text-sm font-medium text-slate-700">Address Line 2 <span className="text-xs font-normal text-slate-400">Optional</span></label>
-        <input id={`${idPrefix}-street2`} value={value.street2} onChange={(e) => onChange('street2', e.target.value)} className={inputClass('street2')} placeholder="Apt, suite, unit or floor" autoComplete="address-line2" maxLength={50} disabled={disabled} />
-        {errors.street2 && <p className="mt-1 text-xs text-red-500">{errors.street2}</p>}
-      </div>
-      <div>
-        <label htmlFor={`${idPrefix}-city`} className="mb-1.5 block text-sm font-medium text-slate-700">City / Town <span className="text-red-500">*</span></label>
-        <input id={`${idPrefix}-city`} value={value.city} onChange={(e) => onChange('city', e.target.value)} className={inputClass('city')} placeholder="City name" autoComplete="address-level2" maxLength={50} disabled={disabled} />
-        {errors.city && <p className="mt-1 text-xs text-red-500">{errors.city}</p>}
-      </div>
-      <div className={`grid gap-4 ${config.hasStates ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-        {config.hasStates && <div>
-          <label htmlFor={`${idPrefix}-state`} className="mb-1.5 block text-sm font-medium text-slate-700">{config.stateLabel} <span className="text-red-500">*</span></label>
-          {config.states?.length ? <select id={`${idPrefix}-state`} value={value.state} onChange={(e) => onChange('state', e.target.value)} className={inputClass('state')} disabled={disabled} autoComplete="address-level1">
-            <option value="">Select {config.stateLabel}…</option>
-            {config.states.map((item) => <option key={item.code} value={item.code}>{item.code} – {item.name}</option>)}
-          </select> : <input id={`${idPrefix}-state`} value={value.state} onChange={(e) => onChange('state', e.target.value)} className={inputClass('state')} placeholder={config.stateLabel} autoComplete="address-level1" maxLength={50} disabled={disabled} />}
-          {errors.state && <p className="mt-1 text-xs text-red-500">{errors.state}</p>}
-        </div>}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="sm:col-span-2">
+          <label htmlFor={`${idPrefix}-street1`} className="mb-1.5 block text-sm font-medium text-slate-700">
+            Street <span className="text-red-500">*</span>
+          </label>
+          <input
+            id={`${idPrefix}-street1`}
+            value={value.street1}
+            onChange={(e) => onChange('street1', e.target.value)}
+            className={inputClass('street1')}
+            placeholder="123 Main St"
+            autoComplete={`${autoCompleteSection} address-line1`}
+            maxLength={50}
+            disabled={disabled}
+          />
+          {errors.street1 && <p className="mt-1 text-xs text-red-500">{errors.street1}</p>}
+        </div>
         <div>
-          <label htmlFor={`${idPrefix}-postal`} className="mb-1.5 block text-sm font-medium text-slate-700">{config.postalLabel} {config.postalRequired && <span className="text-red-500">*</span>}</label>
-          <input id={`${idPrefix}-postal`} value={value.postalCode} onChange={(e) => onChange('postalCode', e.target.value)} onBlur={() => value.postalCode && onChange('postalCode', formatPostalCode(value.country, value.postalCode))} className={inputClass('postalCode')} placeholder={config.postalPlaceholder} autoComplete="postal-code" maxLength={16} disabled={disabled} />
-          {errors.postalCode && <p className="mt-1 text-xs text-red-500">{errors.postalCode}</p>}
+          <label htmlFor={`${idPrefix}-street2`} className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
+            <span>Apt / suite</span>
+            <span className="text-xs font-normal text-slate-400">Optional</span>
+          </label>
+          <input
+            id={`${idPrefix}-street2`}
+            value={value.street2}
+            onChange={(e) => onChange('street2', e.target.value)}
+            className={inputClass('street2')}
+            placeholder="Apt, unit"
+            autoComplete={`${autoCompleteSection} address-line2`}
+            maxLength={50}
+            disabled={disabled}
+          />
+          {errors.street2 && <p className="mt-1 text-xs text-red-500">{errors.street2}</p>}
         </div>
       </div>
+      {config.hasStates ? (
+        <>
+          <div>
+            <label htmlFor={`${idPrefix}-city`} className="mb-1.5 block text-sm font-medium text-slate-700">
+              City <span className="text-red-500">*</span>
+            </label>
+            <input
+              id={`${idPrefix}-city`}
+              value={value.city}
+              onChange={(e) => onChange('city', e.target.value)}
+              className={inputClass('city')}
+              placeholder="City"
+              autoComplete={`${autoCompleteSection} address-level2`}
+              maxLength={50}
+              disabled={disabled}
+            />
+            {errors.city && <p className="mt-1 text-xs text-red-500">{errors.city}</p>}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label htmlFor={`${idPrefix}-state`} className="mb-1.5 block text-sm font-medium text-slate-700">
+                {config.stateLabel} <span className="text-red-500">*</span>
+              </label>
+              {config.states?.length ? (
+                <select
+                  id={`${idPrefix}-state`}
+                  value={value.state}
+                  onChange={(e) => onChange('state', e.target.value)}
+                  className={inputClass('state')}
+                  disabled={disabled}
+                  autoComplete={`${autoCompleteSection} address-level1`}
+                >
+                  <option value="">Select {config.stateLabel}…</option>
+                  {config.states.map((item) => (
+                    <option key={item.code} value={item.code}>
+                      {item.code} – {item.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id={`${idPrefix}-state`}
+                  value={value.state}
+                  onChange={(e) => onChange('state', e.target.value)}
+                  className={inputClass('state')}
+                  placeholder={config.stateLabel}
+                  autoComplete={`${autoCompleteSection} address-level1`}
+                  maxLength={50}
+                  disabled={disabled}
+                />
+              )}
+              {errors.state && <p className="mt-1 text-xs text-red-500">{errors.state}</p>}
+            </div>
+            <div>
+              <label htmlFor={`${idPrefix}-postal`} className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
+                <span>
+                  {config.postalLabel} {config.postalRequired && <span className="text-red-500">*</span>}
+                </span>
+                {!config.postalRequired && (
+                  <span className="text-xs font-normal text-slate-400">Optional</span>
+                )}
+              </label>
+              <input
+                id={`${idPrefix}-postal`}
+                value={value.postalCode}
+                onChange={(e) => onChange('postalCode', e.target.value)}
+                onBlur={() =>
+                  value.postalCode && onChange('postalCode', formatPostalCode(value.country, value.postalCode))
+                }
+                className={inputClass('postalCode')}
+                placeholder={config.postalPlaceholder}
+                autoComplete={`${autoCompleteSection} postal-code`}
+                maxLength={16}
+                disabled={disabled}
+              />
+              {errors.postalCode && <p className="mt-1 text-xs text-red-500">{errors.postalCode}</p>}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label htmlFor={`${idPrefix}-city`} className="mb-1.5 block text-sm font-medium text-slate-700">
+              City <span className="text-red-500">*</span>
+            </label>
+            <input
+              id={`${idPrefix}-city`}
+              value={value.city}
+              onChange={(e) => onChange('city', e.target.value)}
+              className={inputClass('city')}
+              placeholder="City"
+              autoComplete={`${autoCompleteSection} address-level2`}
+              maxLength={50}
+              disabled={disabled}
+            />
+            {errors.city && <p className="mt-1 text-xs text-red-500">{errors.city}</p>}
+          </div>
+          <div>
+            <label htmlFor={`${idPrefix}-postal`} className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
+              <span>
+                {config.postalLabel} {config.postalRequired && <span className="text-red-500">*</span>}
+              </span>
+              {!config.postalRequired && (
+                <span className="text-xs font-normal text-slate-400">Optional</span>
+              )}
+            </label>
+            <input
+              id={`${idPrefix}-postal`}
+              value={value.postalCode}
+              onChange={(e) => onChange('postalCode', e.target.value)}
+              onBlur={() =>
+                value.postalCode && onChange('postalCode', formatPostalCode(value.country, value.postalCode))
+              }
+              className={inputClass('postalCode')}
+              placeholder={config.postalPlaceholder}
+              autoComplete={`${autoCompleteSection} postal-code`}
+              maxLength={16}
+              disabled={disabled}
+            />
+            {errors.postalCode && <p className="mt-1 text-xs text-red-500">{errors.postalCode}</p>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -476,9 +689,7 @@ export const PaymentForm = () => {
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [postalCode, setPostalCode] = useState('');
-  const [customerAddress, setCustomerAddress] = useState({
-    country: '', street1: '', street2: '', city: '', state: '', postalCode: '',
-  });
+  const [customerAddress, setCustomerAddress] = useState<AddressValue>(() => ({ ...EMPTY_ADDRESS }));
 
   // UI state & validation
   const [status, setStatus] = useState<PaymentStatus>('idle');
@@ -510,12 +721,12 @@ export const PaymentForm = () => {
     };
   }, []);
 
-  // Active country config
+  // Active country config (leave unselected when no country chosen yet)
   const countryConfig: CountryConfig = useMemo(() => {
-    return getCountryByCode(country);
+    return country ? getCountryByCode(country) : UNSELECTED_COUNTRY_CONFIG;
   }, [country]);
   const customerAddressCountryConfig = useMemo(
-    () => getCountryByCode(customerAddress.country),
+    () => (customerAddress.country ? getCountryByCode(customerAddress.country) : UNSELECTED_COUNTRY_CONFIG),
     [customerAddress.country],
   );
 
@@ -529,6 +740,18 @@ export const PaymentForm = () => {
     customerName.trim().toLowerCase() !== cardholderName.trim().toLowerCase(),
   );
   const showCardholderEmailField = isThirdPartyCard || nameDiffersFromCustomer;
+  const billingMatchesCustomer =
+    country === customerAddress.country &&
+    street1.trim() === customerAddress.street1.trim() &&
+    street2.trim() === customerAddress.street2.trim() &&
+    city.trim() === customerAddress.city.trim() &&
+    state.trim() === customerAddress.state.trim() &&
+    postalCode.trim() === customerAddress.postalCode.trim();
+  const showSameBillingAddressButton =
+    !isThirdPartyCard &&
+    Boolean(customerAddress.country) &&
+    Boolean(customerAddress.street1.trim()) &&
+    !billingMatchesCustomer;
 
   // Dynamic cross-currency reference for form input (uses live FX rates from /api/config with safe fallback)
   const currencyReference = useMemo(
@@ -714,22 +937,53 @@ export const PaymentForm = () => {
     });
   };
 
-  const handlePostalChange = (raw: string) => {
-    setPostalCode(raw);
-    if (fieldErrors.postalCode) {
+  const handleBillingAddressChange = (field: AddressField, value: string) => {
+    switch (field) {
+      case 'country':
+        handleCountryChange(value);
+        return;
+      case 'street1':
+        setStreet1(value);
+        break;
+      case 'street2':
+        setStreet2(value);
+        break;
+      case 'city':
+        setCity(value);
+        break;
+      case 'state':
+        setState(value);
+        break;
+      case 'postalCode':
+        setPostalCode(value);
+        break;
+    }
+    if (fieldErrors[field]) {
       setFieldErrors((prev) => {
         const next = { ...prev };
-        delete next.postalCode;
+        delete next[field];
         return next;
       });
     }
   };
 
-  const handlePostalBlur = () => {
-    if (postalCode) {
-      const formatted = formatPostalCode(country, postalCode);
-      setPostalCode(formatted);
-    }
+  const handleCopyCustomerAddressToBilling = () => {
+    setCountry(customerAddress.country);
+    setStreet1(customerAddress.street1);
+    setStreet2(customerAddress.street2);
+    setCity(customerAddress.city);
+    setState(customerAddress.state);
+    setPostalCode(customerAddress.postalCode);
+    setFieldErrors((prev) => {
+      const next = { ...prev };
+      delete next.country;
+      delete next.street1;
+      delete next.street2;
+      delete next.city;
+      delete next.state;
+      delete next.postalCode;
+      return next;
+    });
   };
 
   const handleCustomerAddressChange = (field: AddressField, value: string) => {
@@ -764,7 +1018,7 @@ export const PaymentForm = () => {
       errors.amount = `Maximum amount is ${symbol}20,000.00`;
     }
 
-    // 2. Customer Information Validation (Order / Receipt Owner)
+    // 2. Customer Information & Address Validation (Step 1 order)
     if (!customerName.trim()) {
       errors.customerName = 'Customer full name is required';
     } else if (customerName.trim().length < 2) {
@@ -772,9 +1026,26 @@ export const PaymentForm = () => {
     }
 
     if (!customerEmail.trim()) {
-      errors.customerEmail = 'Customer email is required for payment receipt & order confirmation';
+      errors.customerEmail = 'Customer email is required for receipts';
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) {
       errors.customerEmail = 'Please enter a valid customer email address';
+    }
+
+    const customerAddressResult = validateAvsAddress(
+      {
+        country: customerAddress.country,
+        street1: customerAddress.street1,
+        street2: customerAddress.street2,
+        city: customerAddress.city,
+        state: customerAddress.state,
+        postalCode: customerAddress.postalCode,
+      },
+      customerAddressCountryConfig,
+    );
+    if (!customerAddressResult.isValid) {
+      for (const [field, message] of Object.entries(customerAddressResult.errors)) {
+        errors[`customerAddress.${field}`] = message;
+      }
     }
 
     if (!invoiceNumber.trim()) {
@@ -783,107 +1054,89 @@ export const PaymentForm = () => {
 
     // 3. Cardholder Information Validation (Payment Owner)
     if (!cardholderName.trim()) {
-      errors.cardholderName = 'Cardholder name is required (as printed on the card)';
+      errors.cardholderName = 'Name on card is required';
     } else if (cardholderName.trim().length < 2) {
       errors.cardholderName = 'Cardholder name is too short';
     }
 
-      if (showCardholderEmailField && cardholderEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardholderEmail.trim())) {
-        errors.cardholderEmail = 'Please enter a valid cardholder email address';
-      }
+    if (showCardholderEmailField && cardholderEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardholderEmail.trim())) {
+      errors.cardholderEmail = 'Please enter a valid cardholder email address';
+    }
 
-      if (cardholderPhone.trim()) {
-        const normalizedPhone = normalizeInternationalPhone(cardholderPhone);
-        if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
-          errors.cardholderPhone = `Please enter an international phone number starting with + (e.g. ${getCountryDialCode(country)} 8123 4567)`;
-        }
+    if (cardholderPhone.trim()) {
+      const normalizedPhone = normalizeInternationalPhone(cardholderPhone);
+      if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
+        errors.cardholderPhone = `Use international format starting with + (e.g. ${getCountryDialCode(country || 'SG')} 8123 4567)`;
       }
+    }
 
-      // 4. Card Number
-      const rawCard = cardNumber.replace(/\D/g, '');
-      if (!rawCard) {
-        errors.cardNumber = 'Card number is required';
-      } else if (rawCard.length < 13 || rawCard.length > 19) {
-        errors.cardNumber = 'Invalid card number (13-19 digits required)';
-      } else if (!isValidLuhn(rawCard)) {
-        errors.cardNumber = 'Invalid card number — please check for typos (Luhn check failed)';
-      } else if (!(ACCEPTED_CARD_BRANDS as readonly string[]).includes(cardBrand)) {
-        errors.cardNumber = `This card type is not supported. Please use a ${ACCEPTED_BRANDS_LABEL} card.`;
-      } else if (!isCardBrandSupportedForCurrency(cardBrand, currency)) {
-        // Omise Multi-currency (non-SGD charges) only supports Visa / Mastercard.
-        errors.cardNumber = `JCB cards are only supported for SGD payments. For ${currency.toUpperCase()}, please use a Visa or Mastercard (or switch currency to SGD).`;
-      }
+    // 4. Card Number
+    const rawCard = cardNumber.replace(/\D/g, '');
+    if (!rawCard) {
+      errors.cardNumber = 'Card number is required';
+    } else if (rawCard.length < 13 || rawCard.length > 19) {
+      errors.cardNumber = 'Invalid card number (13-19 digits required)';
+    } else if (!isValidLuhn(rawCard)) {
+      errors.cardNumber = 'Invalid card number — please check for typos';
+    } else if (!(ACCEPTED_CARD_BRANDS as readonly string[]).includes(cardBrand)) {
+      errors.cardNumber = `Unsupported card. Please use ${ACCEPTED_BRANDS_LABEL}.`;
+    } else if (!isCardBrandSupportedForCurrency(cardBrand, currency)) {
+      errors.cardNumber = `JCB is only supported for SGD. For ${currency.toUpperCase()}, use Visa or Mastercard.`;
+    }
 
-      // 5. Expiration Date
-      const expiryParts = expiry.split('/');
-      if (expiryParts.length !== 2) {
-        errors.expiry = 'Invalid expiry format (MM/YY)';
+    // 5. Expiration Date (strict MM/YY check)
+    if (!/^\d{2}\/\d{2}$/.test(expiry)) {
+      errors.expiry = 'Enter expiry as MM/YY';
+    } else {
+      const [mmStr, yyStr] = expiry.split('/');
+      const month = Number(mmStr);
+      const year = Number(yyStr);
+      if (Number.isNaN(month) || Number.isNaN(year) || month < 1 || month > 12) {
+        errors.expiry = 'Invalid expiry month (01-12)';
       } else {
-        const month = parseInt(expiryParts[0]!, 10);
-        const year = parseInt(expiryParts[1]!, 10);
-        if (isNaN(month) || month < 1 || month > 12) {
-          errors.expiry = 'Invalid expiry month (01-12)';
-        } else {
-          const now = new Date();
-          const currentYear = now.getFullYear() % 100;
-          const currentMonth = now.getMonth() + 1;
-          if (year < currentYear || (year === currentYear && month < currentMonth)) {
-            errors.expiry = 'Card has expired';
-          } else if (year > currentYear + 25) {
-            errors.expiry = 'Invalid expiry year';
-          }
+        const now = new Date();
+        const currentYear = now.getFullYear() % 100;
+        const currentMonth = now.getMonth() + 1;
+        if (year < currentYear || (year === currentYear && month < currentMonth)) {
+          errors.expiry = 'Card has expired';
+        } else if (year > currentYear + 25) {
+          errors.expiry = 'Invalid expiry year';
         }
       }
+    }
 
-      // 6. CVC / CVV
-      const rawCvc = cvc.replace(/\D/g, '');
-      const requiredCvcLen = cardBrand === 'amex' ? 4 : 3;
-      if (!rawCvc) {
-        errors.cvc = 'CVC code is required';
-      } else if (rawCvc.length < requiredCvcLen) {
-        errors.cvc = `${cardBrand === 'amex' ? '4' : '3'}-digit CVC required`;
-      }
+    // 6. CVC / CVV
+    const rawCvc = cvc.replace(/\D/g, '');
+    const requiredCvcLen = cardBrand === 'amex' ? 4 : 3;
+    if (!rawCvc) {
+      errors.cvc = 'CVC code is required';
+    } else if (rawCvc.length < requiredCvcLen) {
+      errors.cvc = `${cardBrand === 'amex' ? '4' : '3'}-digit CVC required`;
+    }
 
-      // 7. Strict International AVS Address Validation
-      const avsResult = validateAvsAddress(
-        {
-          country,
-          street1,
-          street2,
-          city,
-          state,
-          postalCode,
-        },
-        countryConfig,
-      );
+    // 7. Cardholder Billing Address (AVS)
+    const avsResult = validateAvsAddress(
+      {
+        country,
+        street1,
+        street2,
+        city,
+        state,
+        postalCode,
+      },
+      countryConfig,
+    );
 
-      if (!avsResult.isValid) {
-        Object.assign(errors, avsResult.errors);
-      }
+    if (!avsResult.isValid) {
+      Object.assign(errors, avsResult.errors);
+    }
 
-      const customerAddressResult = validateAvsAddress(
-        {
-          country: customerAddress.country,
-          street1: customerAddress.street1,
-          street2: customerAddress.street2,
-          city: customerAddress.city,
-          state: customerAddress.state,
-          postalCode: customerAddress.postalCode,
-        },
-        customerAddressCountryConfig,
-      );
-      if (!customerAddressResult.isValid) {
-        for (const [field, message] of Object.entries(customerAddressResult.errors)) {
-          errors[`customerAddress.${field}`] = message;
-        }
-      }
+    const errorKeys = Object.keys(errors);
+    const valid = errorKeys.length === 0;
+    const mainError = valid ? undefined : errors[errorKeys[0]!];
 
-      const errorKeys = Object.keys(errors);
-      const valid = errorKeys.length === 0;
-      const mainError = valid ? undefined : errors[errorKeys[0]!];
-
-      return { valid, mainError, errors };
-    }, [
+    return { valid, mainError, errors };
+  }, [
       amount,
       customerName,
       customerEmail,
@@ -945,7 +1198,7 @@ export const PaymentForm = () => {
       customerAddress.postalCode,
     ].some((value) => value.trim());
       if (normalizedApplePayPhone && !/^\+[1-9]\d{6,14}$/.test(normalizedApplePayPhone)) {
-        setError(`Please enter a valid international cardholder phone number starting with + (e.g. ${getCountryDialCode(country)} 8123 4567).`);
+        setError(`Please enter a valid international cardholder phone number starting with + (e.g. ${getCountryDialCode(country || 'SG')} 8123 4567).`);
         return;
       }
 
@@ -1142,7 +1395,16 @@ export const PaymentForm = () => {
       const validation = validateForm();
       if (!validation.valid) {
         setFieldErrors(validation.errors);
-        setError(validation.mainError || 'Please correct the highlighted fields.');
+        setError(validation.mainError || 'Please check the highlighted fields.');
+        const firstKey = Object.keys(validation.errors)[0];
+        const targetId = firstKey ? fieldErrorToElementId(firstKey) : null;
+        if (targetId && typeof document !== 'undefined') {
+          const el = document.getElementById(targetId);
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            el.focus();
+          }
+        }
         return;
       }
 
@@ -1315,6 +1577,7 @@ export const PaymentForm = () => {
     [
       customerName,
       customerEmail,
+      customerAddress,
       cardholderName,
       cardholderEmail,
       cardholderPhone,
@@ -1358,6 +1621,7 @@ export const PaymentForm = () => {
     setInvoiceDescription('');
     setCustomerName('');
     setCustomerEmail('');
+    setCustomerAddress({ ...EMPTY_ADDRESS });
     setIsThirdPartyCard(false);
     setCardholderName('');
     setCardholderEmail('');
@@ -1366,7 +1630,7 @@ export const PaymentForm = () => {
     setExpiry('');
     setCvc('');
     setAmount('');
-    setCountry('US');
+    setCountry('');
     setStreet1('');
     setStreet2('');
     setCity('');
@@ -1411,10 +1675,8 @@ if (status === 'verifying') {
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
         </div>
-        <h3 className="mb-2 text-xl font-bold text-slate-800">Verifying Bank Authorization</h3>
-        <p className="text-sm text-slate-500">
-          Confirming 3D Secure 2.0 authorization with your card issuer…
-        </p>
+        <h3 className="mb-2 text-xl font-bold text-slate-800">Verifying Payment</h3>
+        <p className="text-sm text-slate-500">Confirming authorization with your bank…</p>
       </div>
     </div>
   );
@@ -1432,15 +1694,9 @@ if (status === 'awaiting_3ds') {
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
         </div>
-        <h3 className="mb-2 text-xl font-bold text-indigo-800">
-          3D Secure 2.0 Identity Verification
-        </h3>
-        <p className="text-sm text-indigo-600">
-          Connecting to your card issuer bank for authentication…
-        </p>
-        <p className="mt-3 text-xs text-slate-500">
-          Please do not close or refresh this window.
-        </p>
+        <h3 className="mb-2 text-xl font-bold text-indigo-800">3D Secure Verification</h3>
+        <p className="text-sm text-indigo-600">Redirecting to your bank…</p>
+        <p className="mt-2 text-xs text-slate-500">Do not close or refresh this window.</p>
       </div>
     </div>
   );
@@ -1451,7 +1707,7 @@ if (status === 'awaiting_3ds') {
 if (status === 'pending') {
   const pendingCurrRaw = (chargeResult?.currency || currency).toLowerCase();
   const pendingCurr: SupportedCurrency = isSupportedCurrency(pendingCurrRaw) ? pendingCurrRaw : 'sgd';
-  const pendingCfg = SUPPORTED_CURRENCIES[pendingCurr] || SUPPORTED_CURRENCIES.sgd;
+  const pendingCfg = SUPPORTED_CURRENCIES[pendingCurr];
   return (
     <div className="mx-auto w-full max-w-xl">
       <div className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-indigo-50/40 p-6 sm:p-8 text-center shadow-xl">
@@ -1460,11 +1716,9 @@ if (status === 'pending') {
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
         </div>
-        <h3 className="mb-2 text-xl font-bold text-slate-900">
-          Payment Processing — Do Not Pay Again
-        </h3>
-        <p className="mb-5 text-sm text-slate-600 leading-relaxed">
-          Your card issuer bank is still finalizing 3D Secure 2.0 confirmation. Please wait a moment and click below to refresh status rather than submitting a second payment.
+        <h3 className="mb-2 text-xl font-bold text-slate-900">Payment Pending — Do Not Pay Again</h3>
+        <p className="mb-5 text-sm text-slate-600">
+          Your bank is still confirming this charge. Refresh the status below before retrying.
         </p>
         {chargeResult && (
           <div className="mb-6 space-y-2 rounded-xl border border-amber-200/80 bg-white/80 p-4 text-left text-xs sm:text-sm">
@@ -1500,31 +1754,27 @@ if (status === 'pending') {
             onClick={handleRefreshPendingStatus}
             className="flex-1 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-md transition-all hover:bg-indigo-700 active:scale-[0.98]"
           >
-            Refresh Payment Status
+            Refresh Status
           </button>
           <button
             type="button"
             onClick={handleReset}
             className="flex-1 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-medium text-slate-700 transition-all hover:bg-slate-50 active:scale-[0.98]"
           >
-            Start a New Payment
+            Start New Payment
           </button>
         </div>
-        <p className="mt-3 text-xs text-slate-500">
-          Only start a new payment if you have confirmed with your bank that this charge was cancelled.
-        </p>
       </div>
     </div>
   );
 }
 
-// ── Render: Success (Stripe Invoicing Style Receipt) ───────
+// ── Render: Success (Receipt) ──────────────────────────────
 
 if (status === 'success' && chargeResult) {
   return (
     <div className="mx-auto w-full max-w-xl">
       <div className="rounded-2xl border border-emerald-200 bg-white p-6 sm:p-8 text-left shadow-2xl">
-        {/* Header & Paid Stamp */}
         <div className="mb-6 flex items-start justify-between border-b border-slate-100 pb-5">
           <div>
             <div className="flex items-center gap-2">
@@ -1544,7 +1794,7 @@ if (status === 'success' && chargeResult) {
             </p>
           </div>
           <div className="rounded-lg border-2 border-emerald-600 bg-emerald-50 px-3 py-1 text-center font-bold uppercase tracking-wider text-emerald-700 text-sm">
-            PAID ✓
+            PAID
           </div>
         </div>
 
@@ -1555,7 +1805,7 @@ if (status === 'success' && chargeResult) {
           const resCfg = resCurr ? SUPPORTED_CURRENCIES[resCurr] : null;
           return (
             <div className="mb-6 rounded-xl bg-slate-50 p-4 border border-slate-100">
-              <span className="text-xs uppercase font-semibold text-slate-400">Total Amount Paid</span>
+              <span className="text-xs uppercase font-semibold text-slate-400">Total Paid</span>
               <div className="mt-1 flex items-baseline gap-2">
                 <span className="text-3xl font-extrabold text-slate-900">
                   {resCfg
@@ -1583,15 +1833,17 @@ if (status === 'success' && chargeResult) {
               {chargeResult.invoice_number || invoiceNumber}
             </span>
           </div>
-          <div className="flex justify-between py-1 border-b border-slate-100">
-            <span className="text-slate-500">Description</span>
-            <span className="text-slate-800 font-medium">
-              {chargeResult.invoice_description || invoiceDescription}
-            </span>
-          </div>
+          {(chargeResult.invoice_description || invoiceDescription) && (
+            <div className="flex justify-between py-1 border-b border-slate-100">
+              <span className="text-slate-500">Description</span>
+              <span className="text-slate-800 font-medium">
+                {chargeResult.invoice_description || invoiceDescription}
+              </span>
+            </div>
+          )}
           {chargeResult.customer_id && (
             <div className="flex justify-between py-1 border-b border-slate-100">
-              <span className="text-slate-500">Omise Customer Entity</span>
+              <span className="text-slate-500">Customer ID</span>
               <span className="font-mono text-xs text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
                 {chargeResult.customer_id}
               </span>
@@ -1655,7 +1907,7 @@ if (status === 'success' && chargeResult) {
           </div>
           {chargeResult.card && (
             <div className="flex justify-between py-1">
-              <span className="text-slate-500">Payment Card</span>
+              <span className="text-slate-500">Card</span>
               <span className="text-slate-800 font-medium">
                 {chargeResult.card.brand.toUpperCase()} •••• {chargeResult.card.last_digits}
               </span>
@@ -1666,12 +1918,14 @@ if (status === 'success' && chargeResult) {
         {/* Action Buttons */}
         <div className="flex flex-col sm:flex-row gap-3">
           <button
+            type="button"
             onClick={() => window.print()}
             className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition-all hover:bg-slate-50 hover:shadow active:scale-[0.98] text-center"
           >
-            🖨️ Print Invoice Receipt
+            Print Receipt
           </button>
           <button
+            type="button"
             onClick={handleReset}
             className="flex-1 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition-all hover:bg-indigo-700 hover:shadow-lg active:scale-[0.98] text-center"
           >
@@ -1695,7 +1949,7 @@ if (status === 'failed') {
           </svg>
         </div>
         <h3 className="mb-2 text-2xl font-bold text-red-800">
-          Payment Declined by Card Issuer
+          Payment Declined
         </h3>
         <p className="mb-4 text-sm text-red-600">{error}</p>
         {chargeResult && (
@@ -1717,10 +1971,11 @@ if (status === 'failed') {
           </div>
         )}
         <button
+          type="button"
           onClick={handleReset}
           className="w-full rounded-xl bg-red-600 px-6 py-3 text-sm font-semibold text-white transition-all hover:bg-red-700 hover:shadow-lg active:scale-[0.98]"
         >
-          Review Details & Try Again
+          Try Again
         </button>
       </div>
     </div>
@@ -1729,127 +1984,97 @@ if (status === 'failed') {
 
 // ── Render: Interactive Payment Form ───────────────────────
 
+const parsedSubunitsForButton = parseAmountToSubunits(amount);
+
 return (
   <div className="mx-auto w-full max-w-xl">
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xl shadow-slate-200/50">
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-xl shadow-slate-200/50">
       {/* Configuration Notice */}
       {isConfigured === false && (
-        <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          <p className="font-bold">⚠️ Omise Configuration Required</p>
-          <p className="mt-1">
-            Please configure your Omise Live Public & Secret Keys in <code className="rounded bg-amber-100 px-1 font-mono text-xs">.env</code> to activate live processing.
+        <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-800">
+          <p className="font-semibold">Omise keys not configured</p>
+          <p className="mt-1 text-xs">
+            Set <code className="rounded bg-amber-100 px-1 font-mono">.env</code> keys to enable live processing.
           </p>
         </div>
       )}
 
-      {/* Invoice Header Badge (Stripe Invoicing Style) */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-5">
+      {/* Header */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span
-              suppressHydrationWarning
-              className="rounded-md bg-indigo-100 px-2.5 py-1 text-xs font-bold text-indigo-700 font-mono"
-            >
-              {invoiceNumber}
-            </span>
-            <span className="text-xs text-slate-400">Invoice Checkout</span>
-          </div>
-          <h2 className="mt-1 text-xl font-extrabold text-slate-800">
-            International Payment Portal
-          </h2>
+          <span
+            suppressHydrationWarning
+            className="inline-block rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 font-mono"
+          >
+            {invoiceNumber}
+          </span>
+          <h2 className="mt-1 text-xl font-bold text-slate-900">Payment</h2>
         </div>
         <div className="text-right">
-          <span className="text-xs text-slate-400">Amount Due</span>
-          <div className="text-lg font-black text-slate-900">
-            {currencyConfig.symbol}{parseFloat(amount || '0').toFixed(2)}{' '}
+          <span className="text-xs text-slate-400">Total</span>
+          <div className="text-lg font-extrabold text-slate-900">
+            {currencyConfig.symbol}{formatDisplayAmount(amount)}{' '}
             <span className="text-xs font-semibold text-slate-500">{currencyConfig.code.toUpperCase()}</span>
           </div>
-          {currencyReference && (
-            <span className="text-xs font-medium text-indigo-600 block">
-              {currencyReference.primary}
-            </span>
-          )}
         </div>
       </div>
 
-      {/* Currency Selector Pill Control */}
-      <div className="mb-6 rounded-2xl bg-gradient-to-r from-slate-50 via-indigo-50/40 to-slate-50 p-4 border border-slate-200/80 shadow-sm">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-            <span>💳</span> Payment Currency
-          </span>
-          <span className="text-xs font-medium text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100">
-            Multi-Currency (SGD · CAD)
-          </span>
-        </div>
-        <div className="grid grid-cols-2 gap-2.5">
-          {(['sgd', 'cad'] as const).map((curr) => {
-            const cfg = SUPPORTED_CURRENCIES[curr];
-            const isSelected = currency === curr;
-            return (
-              <button
-                key={curr}
-                type="button"
-                onClick={() => {
-                  setCurrency(curr);
-                  setFieldErrors((prev) => {
-                    const next = { ...prev };
-                    delete next.amount;
-                    delete next.cardNumber;
-                    return next;
-                  });
-                }}
-                className={`flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 rounded-xl py-2.5 px-3 transition-all ${isSelected
-                  ? 'bg-white text-indigo-700 shadow-md ring-2 ring-indigo-500 font-bold'
-                  : 'bg-white/70 text-slate-600 hover:bg-white hover:text-slate-900 border border-slate-200/80 font-medium'
-                  }`}
-              >
-                <span className="text-lg sm:text-base leading-none">{cfg.flag}</span>
-                <div className="text-center sm:text-left">
-                  <span className="block text-xs sm:text-sm leading-tight">{cfg.code.toUpperCase()}</span>
-                  <span className="text-[10px] text-slate-400 block leading-tight">{cfg.symbol}</span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* ═══════════════════════════════════════════════ */}
-        {/* Step 1: Customer & Order Information            */}
-        {/* ═══════════════════════════════════════════════ */}
-        <div aria-labelledby="customer-order-heading" className="rounded-2xl border border-indigo-100 bg-indigo-50/20 p-4 sm:p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3 border-b border-slate-200/70 pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+      <form onSubmit={handleSubmit} noValidate className="space-y-5">
+        {/* Step 1: Customer & Amount */}
+        <div aria-labelledby="customer-order-heading" className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">
                 1
               </span>
-              <div>
-                <h3 id="customer-order-heading" className="text-sm font-bold text-slate-800">
-                  Customer & Order
-                </h3>
-                <p className="text-xs text-slate-500">
-                  The invoice recipient. Payment receipts and order confirmations go to this customer.
-                </p>
-              </div>
+              <h3 id="customer-order-heading" className="text-sm font-bold text-slate-800">
+                Customer
+              </h3>
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="Currency">
+              {(['sgd', 'cad'] as const).map((curr) => {
+                const cfg = SUPPORTED_CURRENCIES[curr];
+                const isSelected = currency === curr;
+                return (
+                  <button
+                    key={curr}
+                    type="button"
+                    onClick={() => {
+                      setCurrency(curr);
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next.amount;
+                        delete next.cardNumber;
+                        return next;
+                      });
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {cfg.flag} {cfg.code.toUpperCase()}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Amount Field */}
+          {/* Amount */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label htmlFor="amount" className="block text-sm font-medium text-slate-700">
-                Payment Amount ({currencyConfig.code.toUpperCase()})
+                Amount ({currencyConfig.code.toUpperCase()}) <span className="text-red-500">*</span>
               </label>
               {currencyReference && (
-                <span className="text-xs font-medium text-slate-400">
-                  {currencyReference.primary}
+                <span className="text-xs text-slate-500">
+                  {currencyReference.primary} (indicative)
                 </span>
               )}
             </div>
             <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-slate-500">
                 {currencyConfig.symbol}
               </span>
               <input
@@ -1872,20 +2097,16 @@ return (
                 disabled={isProcessing}
               />
             </div>
-            {fieldErrors.amount ? (
+            {fieldErrors.amount && (
               <p className="mt-1 text-xs text-red-500">{fieldErrors.amount}</p>
-            ) : (
-              <p className="mt-1 text-xs text-slate-400">
-                Minimum {currencyConfig.symbol}1.00 · Maximum {currencyConfig.symbol}20,000.00 {currencyConfig.code.toUpperCase()}
-              </p>
             )}
           </div>
 
-          {/* Customer Name & Customer Email Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Customer Name & Email */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label htmlFor="customer_name" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Customer Full Name <span className="text-red-500">*</span>
+                Full name <span className="text-red-500">*</span>
               </label>
               <input
                 id="customer_name"
@@ -1902,21 +2123,19 @@ return (
                   }
                 }}
                 className={getInputClass('customerName') + ' bg-white'}
-                placeholder="e.g. Alex Chen"
-                autoComplete="name"
+                placeholder="Alex Chen"
+                autoComplete="shipping name"
                 maxLength={70}
                 disabled={isProcessing}
               />
-              {fieldErrors.customerName ? (
+              {fieldErrors.customerName && (
                 <p className="mt-1 text-xs text-red-500">{fieldErrors.customerName}</p>
-              ) : (
-                <p className="mt-1 text-xs text-slate-400">Order / invoice recipient name</p>
               )}
             </div>
 
             <div>
               <label htmlFor="customer_email" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Customer Email <span className="text-red-500">*</span>
+                Email <span className="text-red-500">*</span>
               </label>
               <input
                 id="customer_email"
@@ -1933,22 +2152,21 @@ return (
                   }
                 }}
                 className={getInputClass('customerEmail') + ' bg-white'}
-                placeholder="billing@company.com"
+                placeholder="alex@company.com"
                 autoComplete="email"
                 disabled={isProcessing}
               />
-              {fieldErrors.customerEmail ? (
+              {fieldErrors.customerEmail && (
                 <p className="mt-1 text-xs text-red-500">{fieldErrors.customerEmail}</p>
-              ) : (
-                <p className="mt-1 text-xs text-slate-400">For invoice receipt & confirmation</p>
               )}
             </div>
           </div>
 
-          <div className="border-t border-indigo-100 pt-4">
+          {/* Customer Address */}
+          <div className="border-t border-slate-200/80 pt-3.5">
             <AddressFields
               idPrefix="customer-address"
-              title="Customer Address"
+              title="Customer address"
               value={customerAddress}
               config={customerAddressCountryConfig}
               errors={Object.fromEntries(
@@ -1957,14 +2175,16 @@ return (
                   .map(([key, message]) => [key.slice('customerAddress.'.length), message]),
               )}
               disabled={isProcessing}
+              autoCompleteSection="shipping"
               onChange={handleCustomerAddressChange}
             />
           </div>
 
-          {/* Order details */}
+          {/* Optional Memo */}
           <div>
-            <label htmlFor="invoice_desc" className="mb-1.5 block text-sm font-medium text-slate-700">
-              Invoice Memo / Descriptor
+            <label htmlFor="invoice_desc" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
+              <span>Memo</span>
+              <span className="text-xs font-normal text-slate-400">Optional</span>
             </label>
             <input
               id="invoice_desc"
@@ -1972,31 +2192,22 @@ return (
               value={invoiceDescription}
               onChange={(e) => setInvoiceDescription(e.target.value)}
               className={getInputClass('invoiceDescription') + ' bg-white'}
-              placeholder="Service description"
+              placeholder="Order or service note"
               maxLength={60}
               disabled={isProcessing}
             />
           </div>
         </div>
 
-        {/* ═══════════════════════════════════════════════ */}
-        {/* Step 2: Payment Method & Cardholder Details     */}
-        {/* ═══════════════════════════════════════════════ */}
-        <div aria-labelledby="payment-cardholder-heading" className="rounded-2xl border border-slate-300 bg-white p-4 sm:p-5 space-y-5 shadow-sm">
-          <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">
-                2
-              </span>
-              <div>
-                <h3 id="payment-cardholder-heading" className="text-sm font-bold text-slate-800">
-                  Cardholder & Payment
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Enter the person paying and the card details used to authorize this payment.
-                </p>
-              </div>
-            </div>
+        {/* Step 2: Payment & Cardholder */}
+        <div aria-labelledby="payment-cardholder-heading" className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
+              2
+            </span>
+            <h3 id="payment-cardholder-heading" className="text-sm font-bold text-slate-800">
+              Payment
+            </h3>
           </div>
 
           {isApplePayAvailable && (
@@ -2012,31 +2223,116 @@ return (
                 </svg>
                 Pay with Apple Pay
               </button>
-              <div className="relative mt-5">
+              <div className="relative mt-4">
                 <div className="absolute inset-0 flex items-center">
                   <div className="w-full border-t border-slate-200"></div>
                 </div>
-                <div className="relative flex justify-center text-sm">
-                  <span className="bg-white px-3 text-slate-500 font-medium">Or pay with credit / debit card</span>
+                <div className="relative flex justify-center text-xs">
+                  <span className="bg-white px-2.5 text-slate-400">or pay by card</span>
                 </div>
               </div>
             </div>
           )}
 
-          <section aria-labelledby="cardholder-details-heading" className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-4">
-            <div>
-              <h4 id="cardholder-details-heading" className="text-sm font-semibold text-slate-800">Cardholder details</h4>
-              <p className="mt-0.5 text-xs text-slate-500">Enter the name and contact details associated with the payment card.</p>
-            </div>
+          {/* Third-Party Cardholder Toggle */}
+          <div>
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isThirdPartyCard}
+                onChange={(e) => {
+                  setIsThirdPartyCard(e.target.checked);
+                  if (fieldErrors.cardholderEmail) {
+                    setFieldErrors((prev) => {
+                      const next = { ...prev };
+                      delete next.cardholderEmail;
+                      return next;
+                    });
+                  }
+                }}
+                disabled={isProcessing}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="text-sm font-medium text-slate-700">Card belongs to someone else</span>
+            </label>
+            {isThirdPartyCard ? (
+              <p className="mt-1.5 text-xs text-amber-700">
+                One-time charge. Use the cardholder&apos;s name and billing address.
+              </p>
+            ) : nameDiffersFromCustomer ? (
+              <p className="mt-1.5 text-xs text-indigo-700">
+                Names differ. Processed as a one-time charge.
+              </p>
+            ) : null}
+          </div>
 
-            {/* Third-Party Cardholder Toggle */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+          {/* Cardholder Name */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="cardholder_name" className="block text-sm font-medium text-slate-700">
+                Name on card <span className="text-red-500">*</span>
+              </label>
+              {!isThirdPartyCard &&
+                customerName.trim().length >= 2 &&
+                cardholderName.trim() !== customerName.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCardholderName(customerName.trim());
+                      if (fieldErrors.cardholderName) {
+                        setFieldErrors((prev) => {
+                          const next = { ...prev };
+                          delete next.cardholderName;
+                          return next;
+                        });
+                      }
+                    }}
+                    disabled={isProcessing}
+                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors"
+                  >
+                    Same as customer
+                  </button>
+                )}
+            </div>
+            <input
+              id="cardholder_name"
+              type="text"
+              value={cardholderName}
+              onChange={(e) => {
+                setCardholderName(e.target.value);
+                if (fieldErrors.cardholderName) {
+                  setFieldErrors((prev) => {
+                    const next = { ...prev };
+                    delete next.cardholderName;
+                    return next;
+                  });
+                }
+              }}
+              className={getInputClass('cardholderName')}
+              placeholder="Full name as printed on card"
+              autoComplete="cc-name"
+              maxLength={70}
+              disabled={isProcessing}
+            />
+            {fieldErrors.cardholderName && (
+              <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderName}</p>
+            )}
+          </div>
+
+          {/* Cardholder Email & Phone */}
+          {showCardholderEmailField ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label htmlFor="cardholder_email" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
+                  <span>Cardholder email</span>
+                  <span className="text-xs font-normal text-slate-400">Optional</span>
+                </label>
                 <input
-                  type="checkbox"
-                  checked={isThirdPartyCard}
+                  id="cardholder_email"
+                  type="email"
+                  value={cardholderEmail}
                   onChange={(e) => {
-                    setIsThirdPartyCard(e.target.checked);
+                    setCardholderEmail(e.target.value);
                     if (fieldErrors.cardholderEmail) {
                       setFieldErrors((prev) => {
                         const next = { ...prev };
@@ -2045,125 +2341,52 @@ return (
                       });
                     }
                   }}
+                  className={getInputClass('cardholderEmail')}
+                  placeholder="cardholder@example.com"
                   disabled={isProcessing}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                 />
-                <div className="text-xs sm:text-sm">
-                  <span className="font-semibold text-slate-800">
-                    Paying with someone else&apos;s credit card
-                  </span>
-                  <span className="block text-xs text-slate-500 mt-0.5">
-                    Check this if the cardholder is different from the customer above.
-                  </span>
-                </div>
-              </label>
-
-              {isThirdPartyCard ? (
-                <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  <strong>Third-party card mode:</strong> This card will be processed as a one-time payment and will not be bound to the customer&apos;s profile. Enter the cardholder&apos;s own name and card billing address below.
-                </div>
-              ) : customerName.trim() &&
-                cardholderName.trim() &&
-                customerName.trim().toLowerCase() !== cardholderName.trim().toLowerCase() ? (
-                <div className="mt-2.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-800">
-                  Cardholder name differs from customer name — this transaction will automatically be processed as a one-time third-party card payment.
-                </div>
-              ) : null}
-            </div>
-
-            {/* Cardholder Name */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label htmlFor="cardholder_name" className="block text-sm font-medium text-slate-700">
-                  Cardholder Name <span className="text-red-500">*</span>
-                </label>
-                {!isThirdPartyCard &&
-                  customerName.trim().length >= 2 &&
-                  cardholderName.trim() !== customerName.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCardholderName(customerName.trim());
-                        if (fieldErrors.cardholderName) {
-                          setFieldErrors((prev) => {
-                            const next = { ...prev };
-                            delete next.cardholderName;
-                            return next;
-                          });
-                        }
-                      }}
-                      disabled={isProcessing}
-                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors"
-                    >
-                      Same as customer
-                    </button>
-                  )}
+                {fieldErrors.cardholderEmail ? (
+                  <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderEmail}</p>
+                ) : (
+                  <p className="mt-1 text-xs text-slate-400">Receipts go to customer email.</p>
+                )}
               </div>
-              <input
-                id="cardholder_name"
-                type="text"
-                value={cardholderName}
-                onChange={(e) => {
-                  setCardholderName(e.target.value);
-                  if (fieldErrors.cardholderName) {
-                    setFieldErrors((prev) => {
-                      const next = { ...prev };
-                      delete next.cardholderName;
-                      return next;
-                    });
-                  }
-                }}
-                className={getInputClass('cardholderName')}
-                placeholder="Full name as printed on card"
-                autoComplete="cc-name"
-                maxLength={70}
-                disabled={isProcessing}
-              />
-              {fieldErrors.cardholderName && (
-                <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderName}</p>
-              )}
+
+              <div>
+                <label htmlFor="cardholder_phone" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
+                  <span>Phone</span>
+                  <span className="text-xs font-normal text-slate-400">Optional</span>
+                </label>
+                <input
+                  id="cardholder_phone"
+                  type="tel"
+                  value={cardholderPhone}
+                  onChange={(e) => {
+                    setCardholderPhone(e.target.value);
+                    if (fieldErrors.cardholderPhone) {
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next.cardholderPhone;
+                        return next;
+                      });
+                    }
+                  }}
+                  className={getInputClass('cardholderPhone')}
+                  placeholder={`${getCountryDialCode(country || 'SG')} 8123 4567`}
+                  autoComplete="tel"
+                  maxLength={24}
+                  disabled={isProcessing}
+                />
+                {fieldErrors.cardholderPhone && (
+                  <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderPhone}</p>
+                )}
+              </div>
             </div>
-
-              {/* Cardholder Email (shown when paying with third-party card or cardholder name differs) */}
-              {showCardholderEmailField && (
-                <div>
-                  <label htmlFor="cardholder_email" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                    <span>Cardholder Email</span>
-                    <span className="text-xs font-normal text-slate-400">Optional · 3DS 2.0</span>
-                  </label>
-                  <input
-                    id="cardholder_email"
-                    type="email"
-                    value={cardholderEmail}
-                    onChange={(e) => {
-                      setCardholderEmail(e.target.value);
-                      if (fieldErrors.cardholderEmail) {
-                        setFieldErrors((prev) => {
-                          const next = { ...prev };
-                          delete next.cardholderEmail;
-                          return next;
-                        });
-                      }
-                    }}
-                    className={getInputClass('cardholderEmail')}
-                    placeholder="cardholder@example.com"
-                    disabled={isProcessing}
-                  />
-                  {fieldErrors.cardholderEmail ? (
-                    <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderEmail}</p>
-                  ) : (
-                    <p className="mt-1 text-xs text-slate-400">
-                      Used for 3DS 2.0 cardholder verification (invoice receipt still goes to customer email)
-                    </p>
-                  )}
-                </div>
-              )}
-
-            {/* Cardholder Mobile Phone (Optional · EMV 3DS 2.0 Risk Scoring / SMS OTP) */}
+          ) : (
             <div>
               <label htmlFor="cardholder_phone" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                <span>Cardholder Mobile Phone</span>
-                <span className="text-xs font-normal text-slate-400">Optional · 3DS 2.0</span>
+                <span>Phone</span>
+                <span className="text-xs font-normal text-slate-400">Optional</span>
               </label>
               <input
                 id="cardholder_phone"
@@ -2180,32 +2403,26 @@ return (
                   }
                 }}
                 className={getInputClass('cardholderPhone')}
-                placeholder={`${getCountryDialCode(country)} 8123 4567`}
+                placeholder={`${getCountryDialCode(country || 'SG')} 8123 4567`}
                 autoComplete="tel"
                 maxLength={24}
                 disabled={isProcessing}
               />
-              {fieldErrors.cardholderPhone ? (
+              {fieldErrors.cardholderPhone && (
                 <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderPhone}</p>
-              ) : (
-                <p className="mt-1 text-xs text-slate-400">
-                  Optional · International format with country code (recommended for EMV 3DS 2.0 risk scoring &amp; bank OTP)
-                </p>
               )}
             </div>
+          )}
 
-          </section>
-
-          <section aria-labelledby="card-details-heading" className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-5">
+          {/* Card Group */}
+          <div className="border-t border-slate-100 pt-4 space-y-3.5">
             <div>
-              <h4 id="card-details-heading" className="text-sm font-semibold text-slate-800">Card details & AVS verification</h4>
-              <p className="mt-0.5 text-xs text-slate-500">Billing address must match the address registered with this card.</p>
-            </div>
-            {/* Card Number */}
-            <div>
-              <label htmlFor="card" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Card Number <span className="text-red-500">*</span>
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label htmlFor="card" className="block text-sm font-medium text-slate-700">
+                  Card number <span className="text-red-500">*</span>
+                </label>
+                <span className="text-xs text-slate-400">{currencyConfig.supportedBrandsLabel}</span>
+              </div>
               <div className="relative">
                 <input
                   id="card"
@@ -2230,20 +2447,15 @@ return (
                 />
                 <CardBrandIcon brand={cardBrand} />
               </div>
-              {fieldErrors.cardNumber ? (
+              {fieldErrors.cardNumber && (
                 <p className="mt-1 text-xs text-red-500">{fieldErrors.cardNumber}</p>
-              ) : (
-                <p className="mt-1 text-xs text-slate-400">
-                  Accepted for {currencyConfig.code.toUpperCase()}: {currencyConfig.supportedBrandsLabel}
-                </p>
               )}
             </div>
 
-            {/* Expiry & CVC */}
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-3.5">
               <div>
                 <label htmlFor="expiry" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Expiration <span className="text-red-500">*</span>
+                  Expiry <span className="text-red-500">*</span>
                 </label>
                 <input
                   id="expiry"
@@ -2273,7 +2485,7 @@ return (
 
               <div>
                 <label htmlFor="cvc" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Security Code ({cardBrand === 'amex' ? '4 Digits' : 'CVC / CVV'}) <span className="text-red-500">*</span>
+                  CVC <span className="text-red-500">*</span>
                 </label>
                 <input
                   id="cvc"
@@ -2301,267 +2513,34 @@ return (
                 )}
               </div>
             </div>
+          </div>
 
-            {/* Cardholder Billing Address (AVS Standard) */}
-            <div className="space-y-4 pt-2 border-t border-slate-100">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Cardholder Billing Address (AVS)
-                </span>
-                <div className="h-px flex-1 bg-slate-100" />
-              </div>
-
-              {/* AVS Notification Banner */}
-              {countryConfig.isAvsStrict ? (
-                <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-3 text-xs text-indigo-900">
-                  <div className="flex items-start gap-2">
-                    <span className="text-sm">🛡️</span>
-                    <div>
-                      <span className="font-semibold">Cardholder AVS Verification Required:</span>
-                      <p className="mt-0.5 text-indigo-700">
-                        Enter the billing address registered on the <strong>cardholder&apos;s</strong> {countryConfig.name} credit card statement (not the customer&apos;s address if paying with someone else&apos;s card).
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-slate-100 bg-slate-50 p-2.5 text-xs text-slate-600">
-                  <span>
-                    🌍 Cardholder Billing Address: Enter the billing address registered with this credit card.
-                  </span>
-                </div>
-              )}
-
-              {/* Country Selection */}
-              <div>
-                <label htmlFor="country" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Cardholder Billing Country / Region <span className="text-red-500">*</span>
-                </label>
-                <select
-                  id="country"
-                  value={country}
-                  onChange={(e) => handleCountryChange(e.target.value)}
-                  className={
-                    getInputClass('country') +
-                    ' appearance-none bg-[url(\'data:image/svg+xml;charset=UTF-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2212%22%20height%3D%2212%22%20viewBox%3D%220%200%2012%2012%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M2%204l4%204%204-4%22%2F%3E%3C%2Fsvg%3E\')] bg-[length:12px] bg-[right_12px_center] bg-no-repeat pr-8'
-                  }
-                  disabled={isProcessing}
-                  autoComplete="country"
-                >
-                  <option value="">Select country / region…</option>
-                  <optgroup label="Popular Countries & Regions">
-                    {POPULAR_COUNTRIES.map((c) => (
-                      <option key={`pop_${c.code}`} value={c.code}>
-                        {c.name} ({c.code})
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="All Countries & Regions (A-Z)">
-                    {SORTED_ALL_COUNTRIES.map((c) => (
-                      <option key={`all_${c.code}`} value={c.code}>
-                        {c.name} ({c.code})
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-                {fieldErrors.country && (
-                  <p className="mt-1 text-xs text-red-500">{fieldErrors.country}</p>
-                )}
-              </div>
-
-              {/* Street Address Line 1 */}
-              <div>
-                <label htmlFor="street1" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  Street Address (Line 1) <span className="text-red-500">*</span>
-                </label>
-                <input
-                  id="street1"
-                  type="text"
-                  value={street1}
-                  onChange={(e) => {
-                    setStreet1(e.target.value);
-                    if (fieldErrors.street1) {
-                      setFieldErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.street1;
-                        return next;
-                      });
-                    }
-                  }}
-                  className={getInputClass('street1')}
-                  placeholder={
-                    countryConfig.isAvsStrict
-                      ? 'Building / House number and street name (e.g. 123 Main St)'
-                      : 'Street name and building number'
-                  }
-                  autoComplete="address-line1"
-                  maxLength={50}
-                  disabled={isProcessing}
-                />
-                {fieldErrors.street1 ? (
-                  <p className="mt-1 text-xs text-red-500">{fieldErrors.street1}</p>
-                ) : countryConfig.isAvsStrict ? (
-                  <p className="mt-1 text-xs text-indigo-500">
-                    Tip: AVS specifically verifies the house/building number in this line.
-                  </p>
-                ) : null}
-              </div>
-
-              {/* Street Address Line 2 (Optional) */}
-              <div>
-                <label htmlFor="street2" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                  <span>Address Line 2</span>
-                  <span className="text-xs font-normal text-slate-400">Optional</span>
-                </label>
-                <input
-                  id="street2"
-                  type="text"
-                  value={street2}
-                  onChange={(e) => {
-                    setStreet2(e.target.value);
-                    if (fieldErrors.street2) {
-                      setFieldErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.street2;
-                        return next;
-                      });
-                    }
-                  }}
-                  className={getInputClass('street2')}
-                  placeholder="Apt, Suite, Unit, Floor, Building name"
-                  autoComplete="address-line2"
-                  maxLength={50}
-                  disabled={isProcessing}
-                />
-                {fieldErrors.street2 && (
-                  <p className="mt-1 text-xs text-red-500">{fieldErrors.street2}</p>
-                )}
-              </div>
-
-              {/* City */}
-              <div>
-                <label htmlFor="city" className="mb-1.5 block text-sm font-medium text-slate-700">
-                  City / Town <span className="text-red-500">*</span>
-                </label>
-                <input
-                  id="city"
-                  type="text"
-                  value={city}
-                  onChange={(e) => {
-                    setCity(e.target.value);
-                    if (fieldErrors.city) {
-                      setFieldErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.city;
-                        return next;
-                      });
-                    }
-                  }}
-                  className={getInputClass('city')}
-                  placeholder="City name"
-                  autoComplete="address-level2"
-                  maxLength={50}
-                  disabled={isProcessing}
-                />
-                {fieldErrors.city && (
-                  <p className="mt-1 text-xs text-red-500">{fieldErrors.city}</p>
-                )}
-              </div>
-
-              {/* State/Province & Postal Code Grid */}
-              <div className={`grid gap-4 ${countryConfig.hasStates ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
-                {/* State / Province (shown when country has states/subdivisions) */}
-                {countryConfig.hasStates && (
-                  <div>
-                    <label htmlFor="state" className="mb-1.5 block text-sm font-medium text-slate-700">
-                      {countryConfig.stateLabel} <span className="text-red-500">*</span>
-                    </label>
-                    {countryConfig.states && countryConfig.states.length > 0 ? (
-                      <select
-                        id="state"
-                        value={state}
-                        onChange={(e) => {
-                          setState(e.target.value);
-                          if (fieldErrors.state) {
-                            setFieldErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.state;
-                              return next;
-                            });
-                          }
-                        }}
-                        className={
-                          getInputClass('state') +
-                          ' appearance-none bg-[url(\'data:image/svg+xml;charset=UTF-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2212%22%20height%3D%2212%22%20viewBox%3D%220%200%2012%2012%22%3E%3Cpath%20fill%3D%22%236b7280%22%20d%3D%22M2%204l4%204%204-4%22%2F%3E%3C%2Fsvg%3E\')] bg-[length:12px] bg-[right_12px_center] bg-no-repeat pr-8'
-                        }
-                        disabled={isProcessing}
-                        autoComplete="address-level1"
-                      >
-                        <option value="">Select {countryConfig.stateLabel}…</option>
-                        {countryConfig.states.map((s) => (
-                          <option key={s.code} value={s.code}>
-                            {s.code} – {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        id="state"
-                        type="text"
-                        value={state}
-                        onChange={(e) => {
-                          setState(e.target.value);
-                          if (fieldErrors.state) {
-                            setFieldErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.state;
-                              return next;
-                            });
-                          }
-                        }}
-                        className={getInputClass('state')}
-                        placeholder={countryConfig.stateLabel}
-                        autoComplete="address-level1"
-                        maxLength={50}
-                        disabled={isProcessing}
-                      />
-                    )}
-                    {fieldErrors.state && (
-                      <p className="mt-1 text-xs text-red-500">{fieldErrors.state}</p>
-                    )}
-                  </div>
-                )}
-
-                {/* Postal / ZIP Code */}
-                <div>
-                  <label htmlFor="postal_code" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                    <span>
-                      {countryConfig.postalLabel} {countryConfig.postalRequired && <span className="text-red-500">*</span>}
-                    </span>
-                    {!countryConfig.postalRequired && (
-                      <span className="text-xs font-normal text-slate-400">Optional</span>
-                    )}
-                  </label>
-                  <input
-                    id="postal_code"
-                    type="text"
-                    value={postalCode}
-                    onChange={(e) => handlePostalChange(e.target.value)}
-                    onBlur={handlePostalBlur}
-                    className={getInputClass('postalCode')}
-                    placeholder={countryConfig.postalPlaceholder}
-                    autoComplete="postal-code"
-                    maxLength={16}
+          {/* Unified Cardholder Billing Address */}
+          <div className="border-t border-slate-100 pt-4">
+            <AddressFields
+              idPrefix="billing-address"
+              title="Billing address"
+              value={{ country, street1, street2, city, state, postalCode }}
+              config={countryConfig}
+              errors={fieldErrors}
+              disabled={isProcessing}
+              autoCompleteSection="billing"
+              headerAction={
+                showSameBillingAddressButton ? (
+                  <button
+                    type="button"
+                    onClick={handleCopyCustomerAddressToBilling}
                     disabled={isProcessing}
-                  />
-                  {fieldErrors.postalCode && (
-                    <p className="mt-1 text-xs text-red-500">{fieldErrors.postalCode}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-
-          </section>
+                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors"
+                  >
+                    Same as customer
+                  </button>
+                ) : null
+              }
+              onChange={handleBillingAddressChange}
+              onCountryChange={handleCountryChange}
+            />
+          </div>
         </div>
 
         {/* Top Error Message Banner */}
@@ -2602,34 +2581,16 @@ return (
                   d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
                 />
               </svg>
-              {status === 'tokenizing'
-                ? 'Verifying Customer & Securing Card…'
-                : 'Authorizing Transaction with Bank…'}
+              {status === 'tokenizing' ? 'Securing card…' : 'Authorizing…'}
             </span>
+          ) : parsedSubunitsForButton !== null && parsedSubunitsForButton > 0 ? (
+            `Pay ${currencyConfig.symbol}${formatDisplayAmount(amount)} ${currencyConfig.code.toUpperCase()}`
           ) : (
-            `Authorize Payment of ${currencyConfig.symbol}${parseFloat(amount || '0').toFixed(2)} ${currencyConfig.code.toUpperCase()}`
+            'Pay now'
           )}
         </button>
 
-        {/* Compliance & Security Badges */}
-        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-xs text-slate-400">
-          <span className="inline-flex items-center gap-1 font-medium text-slate-600">
-            <svg className="h-3.5 w-3.5 text-emerald-500" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-            </svg>
-            Separated Customer & Cardholder
-          </span>
-          <span>·</span>
-          <span className="inline-flex items-center gap-1">
-            <svg className="h-3.5 w-3.5 text-indigo-500" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-            </svg>
-            AVS Address Format Checks
-          </span>
-          <span>·</span>
-          <span>3D Secure 2.0</span>
-          <span>·</span>
-        </div>
+        <p className="text-center text-xs text-slate-400">3D Secure protected</p>
       </form>
     </div>
   </div>
