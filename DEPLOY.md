@@ -1,5 +1,7 @@
 # Docker 部署指南
 
+如果服务器已经运行 Traefik 并占用宿主机 80/443 端口，请改用 [现有 Traefik 部署教程](DEPLOY-TRAEFIK.md)。
+
 本指南会把 OmisePay 部署为两个 Docker 服务：OmisePay 应用和 Nginx。Nginx 负责 HTTPS，应用容器只在服务器本机的 `127.0.0.1:3000` 监听。`data/` 保存支付记录与邮件发送状态，容器更新后仍会保留。
 
 ## 1. 准备部署主机

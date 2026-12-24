@@ -17,7 +17,10 @@ PACKAGE_FILES=(
   LICENSE
   README.md
   DEPLOY.md
+  DEPLOY-TRAEFIK.md
   docker-compose.yml
+  docker-compose.traefik.yml
+  docker-compose.traefik-acme.yml
   nginx.conf
   package.json
   package-lock.json

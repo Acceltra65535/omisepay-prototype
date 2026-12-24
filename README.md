@@ -21,7 +21,7 @@ This repository demonstrates a minimal, end-to-end integration for processing cr
 
 ## Docker deployment
 
-See [DEPLOY.md](DEPLOY.md) for the Chinese Docker deployment tutorial, including TLS, SMTP invoice attachments, updates, backups, and rollback.
+See [DEPLOY.md](DEPLOY.md) for the Chinese Docker deployment tutorial using the bundled Nginx service. If the server already has Traefik bound to ports 80 and 443, use the separate [Traefik deployment guide](DEPLOY-TRAEFIK.md).
 
 ## Quick Start
 

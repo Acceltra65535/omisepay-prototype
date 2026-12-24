@@ -1,0 +1,4 @@
+services:
+  omisepay:
+    labels:
+      traefik.http.routers.omisepay-https.tls.certresolver: "${TRAEFIK_CERT_RESOLVER:?Set TRAEFIK_CERT_RESOLVER in .env}"

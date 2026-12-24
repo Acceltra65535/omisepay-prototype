@@ -1,0 +1,32 @@
+services:
+  omisepay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: omisepay-sg:latest
+    container_name: omisepay-sg
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./certs:/app/certs:ro
+      - ./data:/app/data
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "${TRAEFIK_NETWORK:?Set TRAEFIK_NETWORK in .env}"
+      traefik.http.routers.omisepay-http.rule: "Host(`${OMISEPAY_DOMAIN:?Set OMISEPAY_DOMAIN in .env}`)"
+      traefik.http.routers.omisepay-http.entrypoints: "${TRAEFIK_HTTP_ENTRYPOINT:?Set TRAEFIK_HTTP_ENTRYPOINT in .env}"
+      traefik.http.routers.omisepay-http.middlewares: omisepay-https-redirect
+      traefik.http.middlewares.omisepay-https-redirect.redirectscheme.scheme: https
+      traefik.http.routers.omisepay-https.rule: "Host(`${OMISEPAY_DOMAIN:?Set OMISEPAY_DOMAIN in .env}`)"
+      traefik.http.routers.omisepay-https.entrypoints: "${TRAEFIK_HTTPS_ENTRYPOINT:?Set TRAEFIK_HTTPS_ENTRYPOINT in .env}"
+      traefik.http.routers.omisepay-https.tls: "true"
+      traefik.http.routers.omisepay-https.service: omisepay
+      traefik.http.services.omisepay.loadbalancer.server.port: "3000"
+    networks:
+      - traefik
+
+networks:
+  traefik:
+    external: true
+    name: "${TRAEFIK_NETWORK:?Set TRAEFIK_NETWORK in .env}"
