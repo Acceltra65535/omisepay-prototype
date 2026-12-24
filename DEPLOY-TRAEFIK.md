@@ -29,9 +29,21 @@ docker network inspect <网络名> --format '{{.Name}} {{.Driver}} {{.Scope}}'
 docker inspect traefik --format '{{json .Config.Cmd}}'
 ```
 
-查找类似 `--providers.docker=true`、`--entrypoints.web.address=:80` 和 `--entrypoints.websecure.address=:443` 的参数。也可以检查 Traefik 的静态配置文件（例如 `traefik.yml`）中的 `providers.docker`、`entryPoints` 和 `certificatesResolvers`。Compose 启动的 Traefik 可用 `docker inspect traefik --format '{{json .Config.Labels}}'` 找到其 Compose 项目和配置线索。
+Traefik 静态配置里的 entrypoint 地址是容器内端口。你的配置中 `web` 监听 `:8080`，`web-secure` 监听 `:8443`。服务器宿主机的 80/443 到容器端口的映射应由 Traefik 的 Compose 文件设置；你提供的文件中没有这部分。用 `docker ps` 查看实际映射。也可以检查 Traefik 静态配置文件中的 `providers.docker`、`entryPoints` 和 `certificatesResolvers`。Compose 启动的 Traefik 可用 `docker inspect traefik --format '{{json .Config.Labels}}'` 找到其 Compose 项目和配置线索。
 
 若要确认是否配置了 ACME resolver，请检查静态配置中的 `certificatesResolvers`，或 inspect Traefik 的启动参数中是否存在 `--certificatesresolvers.<名称>...`。不要输出或分享包含 DNS provider token、邮箱密码、私钥等秘密的完整环境变量。只记录 resolver 的名称即可。Traefik 配置标签与 Compose 项目名也可能帮助你找到原始配置文件。
+
+你提供的配置已经能确认这些值：
+
+| OmisePay 设置 | 你的 Traefik 配置 |
+| --- | --- |
+| `TRAEFIK_NETWORK` | `traefik`，Docker provider 的默认网络。再用 `docker inspect` 确认该网络确实存在并且 Traefik 已加入 |
+| `TRAEFIK_HTTP_ENTRYPOINT` | `web` |
+| `TRAEFIK_HTTPS_ENTRYPOINT` | `web-secure` |
+| TLS 证书 | `/ssl/cert.pem` 和 `/ssl/privkey.key` |
+| ACME resolver | 未配置，`certificatesResolvers` 是 `null` |
+
+你给的 `env` 文件只有 `TZ=UTC`，`labels` 文件为空。它们没有覆盖上表中的值。
 
 官方参考：[Traefik Docker provider](https://doc.traefik.io/traefik/reference/install-configuration/providers/docker/)、[Traefik entrypoints 与 TLS](https://doc.traefik.io/traefik/master/reference/install-configuration/entrypoints/)。
 
@@ -47,10 +59,9 @@ docker inspect traefik --format '{{json .Config.Cmd}}'
 
 ```dotenv
 OMISEPAY_DOMAIN=pay.example.com
-TRAEFIK_NETWORK=traefik-public
+TRAEFIK_NETWORK=traefik
 TRAEFIK_HTTP_ENTRYPOINT=web
-TRAEFIK_HTTPS_ENTRYPOINT=websecure
-TRAEFIK_CERT_RESOLVER=letsencrypt
+TRAEFIK_HTTPS_ENTRYPOINT=web-secure
 ```
 
 用第 1 步查到的实际值替换示例。`TRAEFIK_NETWORK` 是 Docker 网络名，不是 Compose 网络别名；entrypoint 和 resolver 名称必须与现有 Traefik 静态配置完全一致。不要把 `.env` 加入部署包或提交到版本库。
@@ -70,40 +81,28 @@ sudo chown -R 1000:1000 data
 
 ### 使用你自己的 TLS 证书
 
-如果证书和私钥放在服务器的 OmisePay 项目 `ssl/` 目录，Traefik 容器仍然不能直接读取它们。你必须把同一个宿主机目录挂载到 Traefik 容器，并让 Traefik 的 file provider 读取动态配置。OmisePay 的 Compose 文件不会改动现有 Traefik。
+你给的 Traefik 配置已经启用了 file provider，并从 `/config/provider.yml` 读取 TLS 设置。该文件已经把 `/ssl/cert.pem` 和 `/ssl/privkey.key` 注册为证书，也把它们设为默认 TLS 证书。因此，如果 Traefik 容器里的这两个路径已经对应到你自己的证书，OmisePay 可以直接使用它们，不需要 ACME override，也不需要改 Traefik 配置。
 
-先把站点证书和对应私钥安全地复制到服务器。例如，证书文件可以是完整链文件，文件名和域名按你的实际情况替换：
+你提供的文件没有包含 Traefik 的 Compose volume 映射，所以还要确认 Traefik 容器里的 `/ssl/cert.pem` 和 `/ssl/privkey.key` 是从服务器上的哪个目录挂载的：
 
-```text
-ssl/pay.example.com.fullchain.pem
-ssl/pay.example.com.key
+```sh
+docker inspect traefik --format '{{json .Mounts}}'
 ```
 
-在 Traefik 的 Compose 项目中，把 `ssl/` 只读挂载到 Traefik 容器。下面假设证书目录在 Traefik Compose 项目目录中：
+如果服务器上的证书放在 OmisePay 项目 `ssl/` 目录，Traefik 容器不能自动读取 OmisePay 项目的文件。你需要在 Traefik 自己的 Compose 项目中把同一个宿主机 `ssl/` 目录只读挂载到 `/ssl`，并确保文件名是 `cert.pem` 和 `privkey.key`。不要在 OmisePay Compose 中增加这个挂载，因为它只会挂进 OmisePay 容器。
+
+先确认 `docker inspect` 输出里的宿主机源路径。把你的完整链证书命名为 `cert.pem`，把对应私钥命名为 `privkey.key`，放在那个源目录中。确保证书包含 `OMISEPAY_DOMAIN` 对应的域名，且私钥与证书匹配。
+
+如果证书目前只在 OmisePay 项目的 `ssl/` 目录，更新 Traefik 自己的 Compose volume 映射，让这个目录挂载到 `/ssl`：
 
 ```yaml
 services:
   traefik:
     volumes:
-      - ./ssl:/etc/traefik/ssl:ro
-      - ./dynamic:/etc/traefik/dynamic:ro
-    command:
-      - --providers.file.directory=/etc/traefik/dynamic
-      - --providers.file.watch=true
+      - /home/omisepay-prototype/ssl:/ssl:ro
 ```
 
-如果现有 Traefik 已启用 file provider 或已有动态配置目录，不要重复添加参数或覆盖已有挂载。把证书挂载和下面的 TLS 配置合并到现有设置中。
-
-在 Traefik Compose 项目的 `dynamic/tls.yml` 中配置证书路径。这里的路径是 Traefik 容器内的路径：
-
-```yaml
-tls:
-  certificates:
-    - certFile: /etc/traefik/ssl/pay.example.com.fullchain.pem
-      keyFile: /etc/traefik/ssl/pay.example.com.key
-```
-
-检查证书包含 `OMISEPAY_DOMAIN` 对应的域名，且私钥与证书匹配。若修改了 Traefik 的静态配置或 Compose 挂载，按现有 Traefik 的维护流程重建 Traefik 容器；只新增动态 `tls.yml` 时，file provider 会监视目录并重新加载。不要删除 ACME 存储或覆盖其他动态配置。
+把示例宿主机路径改成服务器上的实际目录。保留 Traefik 原有的其他挂载。因为你的 `provider.yml` 已经引用 `/ssl/cert.pem` 和 `/ssl/privkey.key`，不必再添加一份 TLS 动态配置。修改 Traefik 的 Compose 挂载后，按现有维护流程重建 Traefik 容器；不要运行 OmisePay 的 Compose 命令来重启 Traefik。
 
 使用自己的证书时，启动 OmisePay 只指定基础 Compose 文件，不要加 ACME override：
 
@@ -124,17 +123,7 @@ docker compose -f docker-compose.traefik.yml -f docker-compose.traefik-acme.yml 
 
 override 会给 HTTPS router 加上 `tls.certresolver` 标签。resolver 必须已在 Traefik 静态配置中定义；这个文件不会创建或修改 Traefik，也不会替它配置 DNS challenge、注册邮箱或 ACME 存储。
 
-### Traefik 使用已有证书或默认 TLS 配置
-
-如果证书由 Traefik 的静态配置、文件 provider 或默认 TLS store 提供，使用基础文件即可，不要叠加 ACME override：
-
-```sh
-docker compose -f docker-compose.traefik.yml config --quiet
-```
-
-HTTPS router 仍启用 TLS。证书内容和选择逻辑继续由现有 Traefik 配置负责。若 Traefik 只在 entrypoint 上配置了 ACME resolver，建议确认其路由是否继承预期设置；需要明确指定 resolver 时使用 ACME override。
-
-Traefik 必须能持久保存 ACME 状态。检查现有 Traefik 的 `acme.json` 或其他证书存储是否映射到持久卷/宿主机路径；不要删除或覆盖它。相关说明见 [Traefik Docker routing](https://doc.traefik.io/traefik/reference/routing-configuration/other-providers/docker/) 和 [Docker Compose external networks](https://docs.docker.com/compose/how-tos/networking/)。
+你提供的 Traefik 配置没有 ACME resolver，因此当前只使用基础 Compose 文件。不要加 `docker-compose.traefik-acme.yml`。相关说明见 [Traefik Docker routing](https://doc.traefik.io/traefik/reference/routing-configuration/other-providers/docker/) 和 [Docker Compose external networks](https://docs.docker.com/compose/how-tos/networking/)。
 
 ### 单独部署 Apple Pay 证书
 
