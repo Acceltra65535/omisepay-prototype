@@ -18,6 +18,10 @@ This repository demonstrates a minimal, end-to-end integration for processing cr
 - **Separated Customer & Cardholder Data**: Customer, cardholder, and invoice details are sent in their appropriate Omise request fields.
 - **Customer Invoice Email**: Sends an invoice after Omise confirms that a charge succeeded and was paid. SMTP stays disabled until every required setting is valid.
 
+## Docker deployment
+
+See [DEPLOY.md](DEPLOY.md) for the Chinese Docker deployment tutorial, including TLS, SMTP invoice attachments, updates, backups, and rollback.
+
 ## Quick Start
 
 ### 1. Prerequisites

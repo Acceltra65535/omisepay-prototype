@@ -3,7 +3,11 @@ dist
 .git
 .cache
 data
+certs
 ssl
+.env
+.env.*
+!.env.example
 *.tar.gz
 *.tgz
 *.log
