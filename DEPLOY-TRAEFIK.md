@@ -81,7 +81,14 @@ sudo chown -R 1000:1000 data
 
 ### 使用你自己的 TLS 证书
 
-你给的 Traefik 配置已经启用了 file provider，并从 `/config/provider.yml` 读取 TLS 设置。该文件已经把 `/ssl/cert.pem` 和 `/ssl/privkey.key` 注册为证书，也把它们设为默认 TLS 证书。因此，如果 Traefik 容器里的这两个路径已经对应到你自己的证书，OmisePay 可以直接使用它们，不需要 ACME override，也不需要改 Traefik 配置。
+Matrix 和 OmisePay 使用不同的域名与证书。保留 Matrix 当前的 `/ssl/cert.pem`、`/ssl/privkey.key` 和默认 TLS 证书设置。给 OmisePay 准备独立的完整链证书和私钥，例如放在服务器的 `ssl/omisepay/` 目录中：
+
+```text
+ssl/omisepay/fullchain.pem
+ssl/omisepay/privkey.pem
+```
+
+证书必须覆盖 OmisePay 的 `OMISEPAY_DOMAIN`，私钥必须与证书匹配。
 
 你提供的文件没有包含 Traefik 的 Compose volume 映射，所以还要确认 Traefik 容器里的 `/ssl/cert.pem` 和 `/ssl/privkey.key` 是从服务器上的哪个目录挂载的：
 
@@ -89,20 +96,29 @@ sudo chown -R 1000:1000 data
 docker inspect traefik --format '{{json .Mounts}}'
 ```
 
-如果服务器上的证书放在 OmisePay 项目 `ssl/` 目录，Traefik 容器不能自动读取 OmisePay 项目的文件。你需要在 Traefik 自己的 Compose 项目中把同一个宿主机 `ssl/` 目录只读挂载到 `/ssl`，并确保文件名是 `cert.pem` 和 `privkey.key`。不要在 OmisePay Compose 中增加这个挂载，因为它只会挂进 OmisePay 容器。
-
-先确认 `docker inspect` 输出里的宿主机源路径。把你的完整链证书命名为 `cert.pem`，把对应私钥命名为 `privkey.key`，放在那个源目录中。确保证书包含 `OMISEPAY_DOMAIN` 对应的域名，且私钥与证书匹配。
-
-如果证书目前只在 OmisePay 项目的 `ssl/` 目录，更新 Traefik 自己的 Compose volume 映射，让这个目录挂载到 `/ssl`：
+如果 `ssl/omisepay/` 不在 Traefik 当前挂载的宿主机目录下，在 Traefik 自己的 Compose 配置中增加一个只读挂载：
 
 ```yaml
 services:
   traefik:
     volumes:
-      - /home/omisepay-prototype/ssl:/ssl:ro
+      - /服务器上的/OmisePay项目/ssl/omisepay:/ssl/omisepay:ro
 ```
 
-把示例宿主机路径改成服务器上的实际目录。保留 Traefik 原有的其他挂载。因为你的 `provider.yml` 已经引用 `/ssl/cert.pem` 和 `/ssl/privkey.key`，不必再添加一份 TLS 动态配置。修改 Traefik 的 Compose 挂载后，按现有维护流程重建 Traefik 容器；不要运行 OmisePay 的 Compose 命令来重启 Traefik。
+把示例宿主机路径改成服务器上的实际目录。保留 Traefik 原有的其他挂载。不要把 Matrix 的证书换成 OmisePay 的证书。修改 Traefik Compose 挂载后，按现有维护流程重建 Traefik 容器；不要用 OmisePay Compose 命令重启 Traefik。
+
+然后在 Traefik 的 `/config/provider.yml` 里，把 OmisePay 证书作为第二项追加到现有 `tls.certificates` 列表。保留 Matrix 现有条目和 `tls.stores.default.defaultCertificate`：
+
+```yaml
+tls:
+  certificates:
+    - certFile: /ssl/cert.pem
+      keyFile: /ssl/privkey.key
+    - certFile: /ssl/omisepay/fullchain.pem
+      keyFile: /ssl/omisepay/privkey.pem
+```
+
+这段是 `provider.yml` 里 TLS 配置的示意。合并时保留文件中的其他 `http`、`tcp` 和 `tls.options` 设置。Traefik 会根据客户端发送的域名选择匹配证书；默认 Matrix 证书继续供没有匹配证书的请求使用。
 
 使用自己的证书时，启动 OmisePay 只指定基础 Compose 文件，不要加 ACME override：
 
