@@ -1,0 +1,28 @@
+services:
+  omisepay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: omisepay-sg:latest
+    container_name: omisepay-sg
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    env_file:
+      - .env
+    volumes:
+      - ./certs:/app/certs:ro
+      - ./data:/app/data
+
+  nginx:
+    image: nginx:alpine
+    container_name: omisepay-nginx
+    restart: unless-stopped
+    depends_on:
+      - omisepay
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro

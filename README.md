@@ -17,6 +17,7 @@ This repository demonstrates a minimal, end-to-end integration for processing cr
 - **International AVS Address Checks**: Country-aware formatting and validation for cardholder billing addresses; the issuer determines the AVS result.
 - **Separated Customer & Cardholder Data**: Customer, cardholder, and invoice details are sent in their appropriate Omise request fields.
 - **Customer Invoice Email**: Sends an invoice after Omise confirms that a charge succeeded and was paid. SMTP stays disabled until every required setting is valid.
+- **PDF Invoice Attachment**: Adds a PDF invoice with the checkout customer details, paid amount, and payment currency.
 
 ## Docker deployment
 

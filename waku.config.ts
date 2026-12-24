@@ -5,6 +5,11 @@ import { defineConfig } from 'waku/config';
 
 export default defineConfig({
   vite: {
+    build: {
+      rolldownOptions: {
+        external: ['@react-pdf/renderer'],
+      },
+    },
     plugins: [
       tailwindcss(),
       react(),

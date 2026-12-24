@@ -7,6 +7,8 @@ if [[ "${OUTPUT_PATH}" != /* ]]; then
   OUTPUT_PATH="${PWD}/${OUTPUT_PATH}"
 fi
 mkdir -p "$(dirname "${OUTPUT_PATH}")"
+TEMP_PATH="$(mktemp "$(dirname "${OUTPUT_PATH}")/.omisepay-deploy.XXXXXX.tar.gz")"
+trap 'rm -f "${TEMP_PATH}"' EXIT
 
 PACKAGE_FILES=(
   .dockerignore
@@ -33,11 +35,12 @@ for package_path in "${PACKAGE_FILES[@]}"; do
   fi
 done
 
-tar -czf "${OUTPUT_PATH}" -C "${ROOT_DIR}" "${PACKAGE_FILES[@]}"
+tar -czf "${TEMP_PATH}" -C "${ROOT_DIR}" "${PACKAGE_FILES[@]}"
 
-if tar -tzf "${OUTPUT_PATH}" | grep -Eq '(^|/)\.env$|(^|/)(certs|ssl|node_modules|dist)(/|$)'; then
+if tar -tzf "${TEMP_PATH}" | grep -Eq '(^|/)\.env$|(^|/)(certs|ssl|node_modules|dist)(/|$)'; then
   printf 'Package contains an excluded path. Remove the archive and fix the allowlist.\n' >&2
   exit 1
 fi
 
+mv -f "${TEMP_PATH}" "${OUTPUT_PATH}"
 printf 'Created %s\n' "${OUTPUT_PATH}"

@@ -74,6 +74,8 @@ OmisePay 容器以 UID `1000` 的 `node` 用户运行。`data/` 必须允许该�
 sed -i 's/pay.cyberjar.io/pay.example.com/g' nginx.conf
 ```
 
+当前 Nginx 配置会读取 Cloudflare 的 `CF-Connecting-IP` 请求头，并只信任配置中的 Cloudflare IP 段。若你的域名没有经过 Cloudflare，请移除 `set_real_ip_from`、`real_ip_header` 和 `real_ip_recursive` 配置。若你使用其他代理，请改为信任该代理的 IP 段。部署前请从 [Cloudflare IP ranges](https://www.cloudflare.com/ips/) 核对 Cloudflare 地址段。
+
 把证书文件复制到以下路径：
 
 ```text
@@ -263,10 +265,13 @@ docker compose up -d --no-build
 
 ## 10. 备份和恢复
 
-备份支付记录、环境配置和证书：
+`data/charge-store.json` 保存支付查询记录、客户邮箱和邮件发送状态。备份文件包含客户信息。
+
+备份前先停止应用，避免文件正在写入。备份支付记录、环境配置和证书：
 
 ```bash
 tar -czf "omisepay-backup-$(date +%F).tar.gz" data .env certs ssl
+chmod 600 omisepay-backup-*.tar.gz
 ```
 
 该备份包含密钥和私钥。把它保存在受限目录或加密存储中，不要公开上传。
