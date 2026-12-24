@@ -10,8 +10,13 @@
     "typegen": "waku router typegen"
   },
   "dependencies": {
+    "@react-pdf/renderer": "^4.9.2",
+    "@types/qrcode": "^1.5.6",
+    "bwip-js": "^4.11.4",
+    "date-fns": "^4.4.0",
     "hono": "^4.12.14",
     "nodemailer": "^10.6.1",
+    "qrcode": "^1.5.4",
     "react": "~19.3.0",
     "react-dom": "~19.3.0",
     "react-server-dom-webpack": "~19.3.0",

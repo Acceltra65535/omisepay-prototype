@@ -835,6 +835,17 @@ function scheduleInvoiceEmail(chargeData: any, entry?: StoredChargeEntry): void 
   const description = entry?.invoiceDescription ||
     (typeof chargeData.description === 'string' ? chargeData.description : 'Payment');
 
+  const metadata = chargeData?.metadata && typeof chargeData.metadata === 'object' ? chargeData.metadata : {};
+  const metadataString = (key: string): string => {
+    const value: unknown = metadata[key];
+    return typeof value === 'string' ? value.trim() : '';
+  };
+  const pdfCurrency = currency.toLowerCase();
+  if (pdfCurrency !== 'sgd' && pdfCurrency !== 'cad') {
+    finishInvoiceEmail(chargeId, 'failed');
+    return;
+  }
+
   void sendInvoiceEmail(smtp, {
     to: customerEmail,
     customerName,
@@ -843,6 +854,15 @@ function scheduleInvoiceEmail(chargeData: any, entry?: StoredChargeEntry): void 
     amountSubunits,
     currency,
     chargeId,
+    customerAddress: {
+      street1: metadataString('customer_address_street1'),
+      street2: metadataString('customer_address_street2'),
+      city: metadataString('customer_address_city'),
+      state: metadataString('customer_address_state'),
+      postalCode: metadataString('customer_address_postal_code'),
+      country: metadataString('customer_address_country'),
+    },
+    pdfCurrency,
   }).then(
     () => finishInvoiceEmail(chargeId, 'sent'),
     (error: unknown) => {

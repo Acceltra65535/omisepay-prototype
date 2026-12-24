@@ -1,5 +1,7 @@
 import nodemailer from 'nodemailer';
 import type { SmtpConfig } from '../config/smtp';
+import { renderInvoicePdf } from './invoice-pdf/render-invoice-pdf';
+import type { SupportedCurrency } from '../config/omise';
 
 export interface InvoiceEmail {
   to: string;
@@ -9,6 +11,8 @@ export interface InvoiceEmail {
   amountSubunits: number;
   currency: string;
   chargeId: string;
+  customerAddress: { street1: string; street2: string; city: string; state: string; postalCode: string; country: string };
+  pdfCurrency: SupportedCurrency;
 }
 
 function escapeHtml(value: string): string {
@@ -69,6 +73,13 @@ export async function sendInvoiceEmail(config: Extract<SmtpConfig, { kind: 'conf
   });
   const formattedAmount = formatAmount(email.amountSubunits, email.currency);
   const content = renderInvoice(email, formattedAmount);
+  const pdf = await renderInvoicePdf({
+    invoiceNumber: email.invoiceNumber,
+    customer: { name: email.customerName, email: email.to, address: email.customerAddress },
+    amountSubunits: email.amountSubunits,
+    currency: email.pdfCurrency,
+  });
+  const safeInvoiceNumber = email.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'invoice';
 
   await transporter.sendMail({
     from: { name: config.fromName, address: config.fromEmail },
@@ -76,5 +87,6 @@ export async function sendInvoiceEmail(config: Extract<SmtpConfig, { kind: 'conf
     subject: `Payment invoice ${email.invoiceNumber}`,
     text: content.text,
     html: content.html,
+    attachments: [{ filename: `invoice-${safeInvoiceNumber}.pdf`, content: pdf, contentType: 'application/pdf' }],
   });
 }
