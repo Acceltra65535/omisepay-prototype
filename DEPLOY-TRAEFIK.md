@@ -119,12 +119,80 @@ HTTP 应跳转到 HTTPS。HTTPS 应返回 OmisePay 页面。替换成你的实�
 - **Traefik 返回 502：** 确认 OmisePay 正常运行，并监听容器内的 `3000` 端口。不要给 OmisePay 增加宿主机 `80` 或 `443` 端口映射。
 - **证书不匹配：** 检查证书 SAN 是否包含 `OMISEPAY_DOMAIN`，并确认 `/config/provider.yml` 中的容器内证书路径与 volume 挂载一致。
 
-## 更新或停止 OmisePay
+## 更新 OmisePay，保留现有配置
 
-更新时在 OmisePay 项目目录运行：
+这个流程把新版本解压到新目录。它继续使用线上原有的 `.env`、Compose 文件、Apple Pay 证书、支付数据和 Traefik。OmisePay 容器重建时会有短暂中断，Traefik 不会重启。
+
+### 1. 上传并检查新包
+
+把新的 `omisepay-deploy-3ds-20261224.tar.gz` 上传到服务器。将示例路径改成当前 OmisePay 部署目录和上传位置：
 
 ```sh
-docker compose -f docker-compose.traefik.yml up -d --build
+APP_DIR=/path/to/current/omisepay
+PACKAGE=/path/to/omisepay-deploy-3ds-20261224.tar.gz
+STAGE_DIR="$HOME/omisepay-release-20261224"
+mkdir -p "$STAGE_DIR"
+tar -xzf "$PACKAGE" -C "$STAGE_DIR"
+```
+
+检查解包内容没有运行配置或证书：
+
+```sh
+find "$STAGE_DIR" -maxdepth 1 -type f -printf '%f\n' | sort
+find "$STAGE_DIR" -maxdepth 1 -type d -printf '%f\n' | sort
+```
+
+新目录里不应有 `.env`、`certs/`、`ssl/` 或 `data/`。不要把这些目录从线上部署目录复制或移动到新目录。
+
+### 2. 检查线上 Compose 并保留旧镜像
+
+```sh
+cd "$APP_DIR"
+docker compose -f docker-compose.traefik.yml config --quiet
+IMAGE_NAME="$(docker compose -f docker-compose.traefik.yml config --images | head -n 1)"
+OLD_IMAGE_ID="$(docker inspect --format='{{.Image}}' omisepay-sg)"
+ROLLBACK_IMAGE="${IMAGE_NAME%:*}:rollback-20261224"
+docker image tag "$OLD_IMAGE_ID" "$ROLLBACK_IMAGE"
+printf 'Current image: %s\nRollback image: %s\n' "$IMAGE_NAME" "$ROLLBACK_IMAGE"
+```
+
+这一步只给当前镜像增加回滚标签。它不会改动容器、配置或数据。
+
+### 3. 用新包构建镜像
+
+```sh
+docker build -t "$IMAGE_NAME" -f "$STAGE_DIR/Dockerfile" "$STAGE_DIR"
+```
+
+构建失败时先停止。当前容器仍在运行，线上文件也没有变化。
+
+### 4. 只重建 OmisePay 容器
+
+```sh
+docker compose -f docker-compose.traefik.yml up -d --no-build --force-recreate omisepay
+```
+
+这个命令读取 `$APP_DIR/docker-compose.traefik.yml` 和 `$APP_DIR/.env`，继续挂载原来的 `certs/` 与 `data/`。不要运行 `docker compose down`，不要加 `-v`，也不要重启 Traefik。
+
+### 5. 验证新容器
+
+```sh
+docker compose -f docker-compose.traefik.yml ps
+docker compose -f docker-compose.traefik.yml logs --tail=100 omisepay
+docker compose -f docker-compose.traefik.yml exec omisepay ls -l /app/certs/apcert.pem /app/certs/apkey.pem
+curl -I https://你的支付域名/
+```
+
+确认容器为运行状态，日志没有启动错误，Apple Pay 证书可读取，支付域名返回正常 HTTPS 响应。再用测试卡确认支付与 3DS 回跳流程。
+
+### 回滚
+
+如果新容器有问题，把旧镜像标签恢复，再按原 Compose 配置重建 OmisePay：
+
+```sh
+docker image tag "$ROLLBACK_IMAGE" "$IMAGE_NAME"
+docker compose -f docker-compose.traefik.yml up -d --no-build --force-recreate omisepay
+docker compose -f docker-compose.traefik.yml logs --tail=100 omisepay
 ```
 
 停止 OmisePay 时只操作 OmisePay Compose 项目：
