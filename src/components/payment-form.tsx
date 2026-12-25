@@ -226,15 +226,6 @@ const FIELD_ERROR_ELEMENT_IDS: Record<string, string> = {
   amount: 'amount',
   customerName: 'customer_name',
   customerEmail: 'customer_email',
-  'customerAddress.country': 'customer-address-country',
-  'customerAddress.street1': 'customer-address-street1',
-  'customerAddress.street2': 'customer-address-street2',
-  'customerAddress.city': 'customer-address-city',
-  'customerAddress.state': 'customer-address-state',
-  'customerAddress.postalCode': 'customer-address-postal',
-  cardholderName: 'cardholder_name',
-  cardholderEmail: 'cardholder_email',
-  cardholderPhone: 'cardholder_phone',
   cardNumber: 'card',
   expiry: 'expiry',
   cvc: 'cvc',
@@ -418,6 +409,20 @@ const EMPTY_ADDRESS: AddressValue = {
   city: '',
   state: '',
   postalCode: '',
+};
+
+interface CheckoutIdentity {
+  name: string;
+  email: string;
+  phone: string;
+  billingAddress: AddressValue;
+}
+
+const EMPTY_CHECKOUT_IDENTITY: CheckoutIdentity = {
+  name: '',
+  email: '',
+  phone: '',
+  billingAddress: EMPTY_ADDRESS,
 };
 
 function AddressFields({
@@ -661,11 +666,13 @@ function AddressFields({
 // ── Main Payment Form Component ─────────────────────────────
 
 export const PaymentForm = () => {
-  // Customer & Order Identity Fields (separated from Cardholder / Payment Info)
+  // One identity supplies the invoice, card token, and billing address.
   const [invoiceNumber, setInvoiceNumber] = useState(() => generateOrderNumber());
   const [invoiceDescription, setInvoiceDescription] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [customerEmail, setCustomerEmail] = useState('');
+  const [identity, setIdentity] = useState<CheckoutIdentity>(() => ({
+    ...EMPTY_CHECKOUT_IDENTITY,
+    billingAddress: { ...EMPTY_ADDRESS },
+  }));
 
   // Payment Currency & Amount (SGD default, plus CAD)
   const [currency, setCurrency] = useState<SupportedCurrency>('sgd');
@@ -673,23 +680,10 @@ export const PaymentForm = () => {
   const [amount, setAmount] = useState('');
   const [exchangeRates, setExchangeRates] = useState<ExchangeRatesData | null>(null);
 
-  // Cardholder & Card Payment Details (can belong to a third-party cardholder)
-  const [isThirdPartyCard, setIsThirdPartyCard] = useState(false);
-  const [cardholderName, setCardholderName] = useState('');
-  const [cardholderEmail, setCardholderEmail] = useState('');
-  const [cardholderPhone, setCardholderPhone] = useState('');
+  // Card data stays in Omise.js and never reaches the application server.
   const [cardNumber, setCardNumber] = useState('');
   const [expiry, setExpiry] = useState('');
   const [cvc, setCvc] = useState('');
-
-  // AVS International Billing Address Fields
-  const [country, setCountry] = useState('');
-  const [street1, setStreet1] = useState('');
-  const [street2, setStreet2] = useState('');
-  const [city, setCity] = useState('');
-  const [state, setState] = useState('');
-  const [postalCode, setPostalCode] = useState('');
-  const [customerAddress, setCustomerAddress] = useState<AddressValue>(() => ({ ...EMPTY_ADDRESS }));
 
   // UI state & validation
   const [status, setStatus] = useState<PaymentStatus>('idle');
@@ -722,36 +716,14 @@ export const PaymentForm = () => {
   }, []);
 
   // Active country config (leave unselected when no country chosen yet)
-  const countryConfig: CountryConfig = useMemo(() => {
-    return country ? getCountryByCode(country) : UNSELECTED_COUNTRY_CONFIG;
-  }, [country]);
-  const customerAddressCountryConfig = useMemo(
-    () => (customerAddress.country ? getCountryByCode(customerAddress.country) : UNSELECTED_COUNTRY_CONFIG),
-    [customerAddress.country],
+  const countryConfig: CountryConfig = useMemo(
+    () => (identity.billingAddress.country ? getCountryByCode(identity.billingAddress.country) : UNSELECTED_COUNTRY_CONFIG),
+    [identity.billingAddress.country],
   );
 
   // Detected card brand
   const cardBrand = useMemo(() => getCardBrand(cardNumber), [cardNumber]);
   const maxCvcLength = cardBrand === 'amex' ? 4 : 3;
-
-  const nameDiffersFromCustomer = Boolean(
-    customerName.trim() &&
-    cardholderName.trim() &&
-    customerName.trim().toLowerCase() !== cardholderName.trim().toLowerCase(),
-  );
-  const showCardholderEmailField = isThirdPartyCard || nameDiffersFromCustomer;
-  const billingMatchesCustomer =
-    country === customerAddress.country &&
-    street1.trim() === customerAddress.street1.trim() &&
-    street2.trim() === customerAddress.street2.trim() &&
-    city.trim() === customerAddress.city.trim() &&
-    state.trim() === customerAddress.state.trim() &&
-    postalCode.trim() === customerAddress.postalCode.trim();
-  const showSameBillingAddressButton =
-    !isThirdPartyCard &&
-    Boolean(customerAddress.country) &&
-    Boolean(customerAddress.street1.trim()) &&
-    !billingMatchesCustomer;
 
   // Dynamic cross-currency reference for form input (uses live FX rates from /api/config with safe fallback)
   const currencyReference = useMemo(
@@ -885,7 +857,7 @@ export const PaymentForm = () => {
       } else if (data.status === 'failed' || data.status === 'reversed') {
         setError(
           data.failure_message ||
-          `Payment declined (${data.failure_code || (data.status === 'reversed' ? 'three_ds_authentication_required' : 'transaction_declined')})`,
+          `Payment declined (${data.failure_code || (data.status === 'reversed' ? 'charge_reversed' : 'transaction_declined')})`,
         );
         setStatus('failed');
         clearStoredLastChargeId();
@@ -922,80 +894,34 @@ export const PaymentForm = () => {
     }
   }
 
-  // ── Country Switch Handler ─────────────────────────────────
-
-  const handleCountryChange = (newCountryCode: string) => {
-    setCountry(newCountryCode);
-    setState('');
-    setPostalCode('');
-    setFieldErrors((prev) => {
-      const next = { ...prev };
-      delete next.country;
-      delete next.state;
-      delete next.postalCode;
+  const handleIdentityFieldChange = (field: 'name' | 'email' | 'phone', value: string) => {
+    setIdentity((current) => ({ ...current, [field]: value }));
+    const errorKey = field === 'name' ? 'customerName' : field === 'email' ? 'customerEmail' : 'cardholderPhone';
+    setFieldErrors((current) => {
+      const next = { ...current };
+      delete next[errorKey];
       return next;
     });
   };
 
   const handleBillingAddressChange = (field: AddressField, value: string) => {
-    switch (field) {
-      case 'country':
-        handleCountryChange(value);
-        return;
-      case 'street1':
-        setStreet1(value);
-        break;
-      case 'street2':
-        setStreet2(value);
-        break;
-      case 'city':
-        setCity(value);
-        break;
-      case 'state':
-        setState(value);
-        break;
-      case 'postalCode':
-        setPostalCode(value);
-        break;
-    }
-    if (fieldErrors[field]) {
-      setFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[field];
-        return next;
-      });
-    }
-  };
-
-  const handleCopyCustomerAddressToBilling = () => {
-    setCountry(customerAddress.country);
-    setStreet1(customerAddress.street1);
-    setStreet2(customerAddress.street2);
-    setCity(customerAddress.city);
-    setState(customerAddress.state);
-    setPostalCode(customerAddress.postalCode);
-    setFieldErrors((prev) => {
-      const next = { ...prev };
-      delete next.country;
-      delete next.street1;
-      delete next.street2;
-      delete next.city;
-      delete next.state;
-      delete next.postalCode;
+    setIdentity((current) => ({
+      ...current,
+      billingAddress: {
+        ...current.billingAddress,
+        [field]: value,
+        ...(field === 'country' ? { state: '', postalCode: '' } : {}),
+      },
+    }));
+    setFieldErrors((current) => {
+      const next = { ...current };
+      delete next[field];
+      if (field === 'country') {
+        delete next.state;
+        delete next.postalCode;
+      }
       return next;
     });
-  };
-
-  const handleCustomerAddressChange = (field: AddressField, value: string) => {
-    setCustomerAddress((current) => ({ ...current, [field]: value }));
-    const errorKey = `customerAddress.${field}`;
-    if (fieldErrors[errorKey]) {
-      setFieldErrors((current) => {
-        const next = { ...current };
-        delete next[errorKey];
-        return next;
-      });
-    }
   };
 
   // ── Comprehensive Form, Invoicing & AVS Validation ────────
@@ -1019,32 +945,32 @@ export const PaymentForm = () => {
     }
 
     // 2. Customer Information & Address Validation (Step 1 order)
-    if (!customerName.trim()) {
+    if (!identity.name.trim()) {
       errors.customerName = 'Customer full name is required';
-    } else if (customerName.trim().length < 2) {
+    } else if (identity.name.trim().length < 2) {
       errors.customerName = 'Customer name is too short';
     }
 
-    if (!customerEmail.trim()) {
+    if (!identity.email.trim()) {
       errors.customerEmail = 'Customer email is required for receipts';
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) {
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identity.email.trim())) {
       errors.customerEmail = 'Please enter a valid customer email address';
     }
 
     const customerAddressResult = validateAvsAddress(
       {
-        country: customerAddress.country,
-        street1: customerAddress.street1,
-        street2: customerAddress.street2,
-        city: customerAddress.city,
-        state: customerAddress.state,
-        postalCode: customerAddress.postalCode,
+        country: identity.billingAddress.country,
+        street1: identity.billingAddress.street1,
+        street2: identity.billingAddress.street2,
+        city: identity.billingAddress.city,
+        state: identity.billingAddress.state,
+        postalCode: identity.billingAddress.postalCode,
       },
-      customerAddressCountryConfig,
+      countryConfig,
     );
     if (!customerAddressResult.isValid) {
       for (const [field, message] of Object.entries(customerAddressResult.errors)) {
-        errors[`customerAddress.${field}`] = message;
+        errors[field] = message;
       }
     }
 
@@ -1052,21 +978,13 @@ export const PaymentForm = () => {
       errors.invoiceNumber = 'Invoice reference number is required';
     }
 
-    // 3. Cardholder Information Validation (Payment Owner)
-    if (!cardholderName.trim()) {
-      errors.cardholderName = 'Name on card is required';
-    } else if (cardholderName.trim().length < 2) {
-      errors.cardholderName = 'Cardholder name is too short';
-    }
-
-    if (showCardholderEmailField && cardholderEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardholderEmail.trim())) {
-      errors.cardholderEmail = 'Please enter a valid cardholder email address';
-    }
-
-    if (cardholderPhone.trim()) {
-      const normalizedPhone = normalizeInternationalPhone(cardholderPhone);
+    // 3. Cardholder phone enriches the same customer identity sent to Omise.
+    if (!identity.phone.trim()) {
+      errors.cardholderPhone = 'Customer and cardholder phone is required';
+    } else {
+      const normalizedPhone = normalizeInternationalPhone(identity.phone);
       if (!/^\+[1-9]\d{6,14}$/.test(normalizedPhone)) {
-        errors.cardholderPhone = `Use international format starting with + (e.g. ${getCountryDialCode(country || 'SG')} 8123 4567)`;
+        errors.cardholderPhone = `Use international format starting with + (e.g. ${getCountryDialCode(identity.billingAddress.country || 'SG')} 8123 4567)`;
       }
     }
 
@@ -1114,53 +1032,12 @@ export const PaymentForm = () => {
       errors.cvc = `${cardBrand === 'amex' ? '4' : '3'}-digit CVC required`;
     }
 
-    // 7. Cardholder Billing Address (AVS)
-    const avsResult = validateAvsAddress(
-      {
-        country,
-        street1,
-        street2,
-        city,
-        state,
-        postalCode,
-      },
-      countryConfig,
-    );
-
-    if (!avsResult.isValid) {
-      Object.assign(errors, avsResult.errors);
-    }
-
     const errorKeys = Object.keys(errors);
     const valid = errorKeys.length === 0;
     const mainError = valid ? undefined : errors[errorKeys[0]!];
 
     return { valid, mainError, errors };
-  }, [
-      amount,
-      customerName,
-      customerEmail,
-      country,
-      invoiceNumber,
-      cardholderName,
-      cardholderEmail,
-      cardholderPhone,
-      showCardholderEmailField,
-      cardNumber,
-      expiry,
-      cvc,
-      cardBrand,
-      street1,
-      street2,
-      city,
-      state,
-      postalCode,
-      countryConfig,
-      currency,
-      currencyConfig,
-      customerAddress,
-      customerAddressCountryConfig,
-    ]);
+  }, [amount, currencyConfig, identity, invoiceNumber, cardNumber, expiry, cvc, cardBrand, countryConfig, currency]);
 
   // ── Apple Pay Flow ─────────────────────────────────────────
 
@@ -1179,26 +1056,17 @@ export const PaymentForm = () => {
       setError(`Amount exceeds maximum (${currencyConfig.symbol}20,000.00) for Apple Pay.`);
       return;
     }
-    if (customerEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) {
+    if (!identity.name.trim() || !identity.email.trim() || !identity.billingAddress.country || !identity.billingAddress.street1.trim() || !identity.billingAddress.city.trim()) {
+      setError('Enter the same customer and cardholder name, email, and billing address before using Apple Pay.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identity.email.trim())) {
       setError('Please enter a valid customer email address before using Apple Pay.');
       return;
     }
-    if (showCardholderEmailField && cardholderEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardholderEmail.trim())) {
-      setError('Please enter a valid cardholder email address before using Apple Pay.');
-      return;
-    }
-      const normalizedApplePayPhone = cardholderPhone.trim()
-        ? normalizeInternationalPhone(cardholderPhone)
-        : '';
-    const hasCustomerAddress = [
-      customerAddress.street1,
-      customerAddress.street2,
-      customerAddress.city,
-      customerAddress.state,
-      customerAddress.postalCode,
-    ].some((value) => value.trim());
-      if (normalizedApplePayPhone && !/^\+[1-9]\d{6,14}$/.test(normalizedApplePayPhone)) {
-        setError(`Please enter a valid international cardholder phone number starting with + (e.g. ${getCountryDialCode(country || 'SG')} 8123 4567).`);
+      const normalizedApplePayPhone = normalizeInternationalPhone(identity.phone);
+      if (!/^\+[1-9]\d{6,14}$/.test(normalizedApplePayPhone)) {
+        setError(`Please enter a valid international cardholder phone number starting with + (e.g. ${getCountryDialCode(identity.billingAddress.country || 'SG')} 8123 4567).`);
         return;
       }
 
@@ -1298,30 +1166,18 @@ export const PaymentForm = () => {
                 client_ref: clientRef,
                 is_apple_pay: true,
                 card_brand: applePayNetwork || undefined,
-                customer:
-                  customerName.trim() || customerEmail.trim() || hasCustomerAddress
-                    ? {
-                      name: customerName.trim() || undefined,
-                      email: customerEmail.trim() || undefined,
-                      address: hasCustomerAddress
-                        ? {
-                          country: customerAddress.country,
-                          street1: customerAddress.street1.trim(),
-                          street2: customerAddress.street2.trim() || undefined,
-                          city: customerAddress.city.trim(),
-                          state: customerAddress.state.trim() || undefined,
-                          postal_code: customerAddress.postalCode.trim() || undefined,
-                        }
-                        : undefined,
-                    }
-                    : undefined,
-                payer: {
-                  is_third_party_card: isThirdPartyCard,
-                  cardholder_email:
-                    showCardholderEmailField && cardholderEmail.trim()
-                      ? cardholderEmail.trim()
-                      : undefined,
-                  cardholder_phone: normalizedApplePayPhone || undefined,
+                customer: {
+                  name: identity.name.trim(),
+                  email: identity.email.trim(),
+                  phone: normalizedApplePayPhone,
+                  address: {
+                    country: identity.billingAddress.country,
+                    street1: identity.billingAddress.street1.trim(),
+                    street2: identity.billingAddress.street2.trim() || undefined,
+                    city: identity.billingAddress.city.trim(),
+                    state: identity.billingAddress.state.trim() || undefined,
+                    postal_code: identity.billingAddress.postalCode.trim() || undefined,
+                  },
                 },
                 invoice: {
                   invoice_number: invoiceNumber.trim() || undefined,
@@ -1417,28 +1273,15 @@ export const PaymentForm = () => {
 
       try {
         // Step 1: Normalize AVS address and create secure token with Omise.js
-        const normalizedAddress = normalizeAvsForToken(
-          {
-            country,
-            street1,
-            street2,
-            city,
-            state,
-            postalCode,
-          },
+        const normalizedAddress = normalizeAvsForToken(identity.billingAddress,
           countryConfig,
         );
 
-        const effectiveThirdParty = isThirdPartyCard || nameDiffersFromCustomer;
-        const tokenCardholderEmail = effectiveThirdParty
-          ? cardholderEmail.trim() || undefined
-          : customerEmail.trim() || undefined;
-        const normalizedPhone = cardholderPhone.trim()
-          ? normalizeInternationalPhone(cardholderPhone)
-          : '';
+        const tokenCardholderEmail = identity.email.trim();
+        const normalizedPhone = normalizeInternationalPhone(identity.phone);
 
         const tokenCardData: Record<string, string | number> = {
-          name: cardholderName.trim(),
+          name: identity.name.trim(),
           number: digits,
           expiration_month: expirationMonth,
           expiration_year: expirationYear,
@@ -1484,7 +1327,7 @@ export const PaymentForm = () => {
           );
         });
 
-        // Step 2: Create Customer Entity (when own card) and Charge with separated Customer & Payer info
+        // Step 2: Create the charge with one shared customer and cardholder identity.
         setStatus('charging');
         const amountInCents = parseAmountToSubunits(amount);
         if (amountInCents === null) {
@@ -1506,31 +1349,22 @@ export const PaymentForm = () => {
             client_ref: clientRef,
             card_brand: cardBrand || undefined,
             customer: {
-              name: customerName.trim(),
-              email: customerEmail.trim(),
+              name: identity.name.trim(),
+              email: identity.email.trim(),
+              phone: normalizedPhone,
               address: {
-                country: customerAddress.country,
-                street1: customerAddress.street1.trim(),
-                street2: customerAddress.street2.trim() || undefined,
-                city: customerAddress.city.trim(),
-                state: customerAddress.state.trim() || undefined,
-                postal_code: customerAddress.postalCode.trim() || undefined,
+                country: identity.billingAddress.country,
+                street1: identity.billingAddress.street1.trim(),
+                street2: identity.billingAddress.street2.trim() || undefined,
+                city: identity.billingAddress.city.trim(),
+                state: identity.billingAddress.state.trim() || undefined,
+                postal_code: identity.billingAddress.postalCode.trim() || undefined,
               },
-            },
-            payer: {
-              cardholder_name: cardholderName.trim(),
-              cardholder_email:
-                effectiveThirdParty && cardholderEmail.trim()
-                  ? cardholderEmail.trim()
-                  : undefined,
-              cardholder_phone: normalizedPhone || undefined,
-              is_third_party_card: effectiveThirdParty,
             },
             invoice: {
               invoice_number: invoiceNumber.trim(),
               description: invoiceDescription.trim() || undefined,
             },
-            billing: normalizedAddress,
           }),
         });
 
@@ -1542,7 +1376,7 @@ export const PaymentForm = () => {
           );
         }
 
-        // Step 3: Handle result / mandatory 3D Secure redirection
+        // Step 3: Follow Omise authorization redirects when required
         if (chargeData.authorize_uri && (!chargeData.paid || chargeData.status === 'pending')) {
           setStatus('awaiting_3ds');
           saveStoredLastChargeId(chargeData.id);
@@ -1563,7 +1397,7 @@ export const PaymentForm = () => {
           clearStoredLastChargeId();
           throw new Error(
             chargeData.failure_message ||
-            `Payment declined (${chargeData.failure_code || (chargeData.status === 'reversed' ? 'three_ds_authentication_required' : 'declined')})`,
+            `Payment declined (${chargeData.failure_code || (chargeData.status === 'reversed' ? 'charge_reversed' : 'declined')})`,
           );
         } else {
           clearStoredLastChargeId();
@@ -1575,14 +1409,7 @@ export const PaymentForm = () => {
       }
     },
     [
-      customerName,
-      customerEmail,
-      customerAddress,
-      cardholderName,
-      cardholderEmail,
-      cardholderPhone,
-      isThirdPartyCard,
-      nameDiffersFromCustomer,
+      identity,
       cardNumber,
       cardBrand,
       expiry,
@@ -1590,12 +1417,6 @@ export const PaymentForm = () => {
       amount,
       invoiceNumber,
       invoiceDescription,
-      country,
-      street1,
-      street2,
-      city,
-      state,
-      postalCode,
       countryConfig,
       omiseLoaded,
       currency,
@@ -1619,23 +1440,11 @@ export const PaymentForm = () => {
     }
     setInvoiceNumber(generateOrderNumber());
     setInvoiceDescription('');
-    setCustomerName('');
-    setCustomerEmail('');
-    setCustomerAddress({ ...EMPTY_ADDRESS });
-    setIsThirdPartyCard(false);
-    setCardholderName('');
-    setCardholderEmail('');
-    setCardholderPhone('');
+    setIdentity({ ...EMPTY_CHECKOUT_IDENTITY, billingAddress: { ...EMPTY_ADDRESS } });
     setCardNumber('');
     setExpiry('');
     setCvc('');
     setAmount('');
-    setCountry('');
-    setStreet1('');
-    setStreet2('');
-    setCity('');
-    setState('');
-    setPostalCode('');
     setStatus('idle');
     setError('');
     setFieldErrors({});
@@ -1850,38 +1659,17 @@ if (status === 'success' && chargeResult) {
             </div>
           )}
           <div className="flex justify-between py-1 border-b border-slate-100">
-            <span className="text-slate-500">Customer Name</span>
+            <span className="text-slate-500">Customer / Cardholder</span>
             <span className="text-slate-800 font-medium">
-              {chargeResult.customer?.name || customerName || '—'}
+              {chargeResult.customer?.name || identity.name || '—'}
             </span>
           </div>
           <div className="flex justify-between py-1 border-b border-slate-100">
-            <span className="text-slate-500">Customer Email</span>
+            <span className="text-slate-500">Receipt Email</span>
             <span className="text-slate-800">
-              {chargeResult.customer?.email || customerEmail || '—'}
+              {chargeResult.customer?.email || identity.email || '—'}
             </span>
           </div>
-          {(chargeResult.payer?.cardholder_name || chargeResult.card?.name || cardholderName) && (
-            <div className="flex justify-between items-center py-1 border-b border-slate-100">
-              <span className="text-slate-500">Cardholder Name</span>
-              <span className="flex items-center gap-2 text-slate-800 font-medium">
-                <span>{chargeResult.payer?.cardholder_name || chargeResult.card?.name || cardholderName}</span>
-                {chargeResult.payer?.is_third_party_card && (
-                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                    Third-Party Card
-                  </span>
-                )}
-              </span>
-            </div>
-          )}
-          {chargeResult.payer?.cardholder_email && (
-            <div className="flex justify-between py-1 border-b border-slate-100">
-              <span className="text-slate-500">Cardholder Email</span>
-              <span className="text-slate-800">
-                {chargeResult.payer.cardholder_email}
-              </span>
-            </div>
-          )}
           <div className="flex justify-between py-1 border-b border-slate-100">
             <span className="text-slate-500">Transaction ID</span>
             <span className="font-mono text-xs text-slate-700">
@@ -2102,81 +1890,70 @@ return (
             )}
           </div>
 
-          {/* Customer Name & Email */}
+          {/* Shared customer and cardholder identity */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label htmlFor="customer_name" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Full name <span className="text-red-500">*</span>
+                Customer and cardholder name <span className="text-red-500">*</span>
               </label>
               <input
                 id="customer_name"
                 type="text"
-                value={customerName}
-                onChange={(e) => {
-                  setCustomerName(e.target.value);
-                  if (fieldErrors.customerName) {
-                    setFieldErrors((prev) => {
-                      const next = { ...prev };
-                      delete next.customerName;
-                      return next;
-                    });
-                  }
-                }}
+                value={identity.name}
+                onChange={(e) => handleIdentityFieldChange('name', e.target.value)}
                 className={getInputClass('customerName') + ' bg-white'}
                 placeholder="Alex Chen"
-                autoComplete="shipping name"
+                autoComplete="cc-name"
                 maxLength={70}
                 disabled={isProcessing}
               />
-              {fieldErrors.customerName && (
-                <p className="mt-1 text-xs text-red-500">{fieldErrors.customerName}</p>
-              )}
+              {fieldErrors.customerName && <p className="mt-1 text-xs text-red-500">{fieldErrors.customerName}</p>}
             </div>
-
             <div>
               <label htmlFor="customer_email" className="mb-1.5 block text-sm font-medium text-slate-700">
-                Email <span className="text-red-500">*</span>
+                Receipt and cardholder email <span className="text-red-500">*</span>
               </label>
               <input
                 id="customer_email"
                 type="email"
-                value={customerEmail}
-                onChange={(e) => {
-                  setCustomerEmail(e.target.value);
-                  if (fieldErrors.customerEmail) {
-                    setFieldErrors((prev) => {
-                      const next = { ...prev };
-                      delete next.customerEmail;
-                      return next;
-                    });
-                  }
-                }}
+                value={identity.email}
+                onChange={(e) => handleIdentityFieldChange('email', e.target.value)}
                 className={getInputClass('customerEmail') + ' bg-white'}
                 placeholder="alex@company.com"
                 autoComplete="email"
                 disabled={isProcessing}
               />
-              {fieldErrors.customerEmail && (
-                <p className="mt-1 text-xs text-red-500">{fieldErrors.customerEmail}</p>
-              )}
+              {fieldErrors.customerEmail && <p className="mt-1 text-xs text-red-500">{fieldErrors.customerEmail}</p>}
+            </div>
+            <div>
+              <label htmlFor="identity_phone" className="mb-1.5 block text-sm font-medium text-slate-700">
+                Customer and cardholder phone <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="identity_phone"
+                type="tel"
+                value={identity.phone}
+                onChange={(e) => handleIdentityFieldChange('phone', e.target.value)}
+                className={getInputClass('cardholderPhone') + ' bg-white'}
+                placeholder={`${getCountryDialCode(identity.billingAddress.country || 'SG')} 8123 4567`}
+                autoComplete="tel"
+                maxLength={24}
+                disabled={isProcessing}
+              />
+              {fieldErrors.cardholderPhone && <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderPhone}</p>}
             </div>
           </div>
 
-          {/* Customer Address */}
           <div className="border-t border-slate-200/80 pt-3.5">
             <AddressFields
-              idPrefix="customer-address"
-              title="Customer address"
-              value={customerAddress}
-              config={customerAddressCountryConfig}
-              errors={Object.fromEntries(
-                Object.entries(fieldErrors)
-                  .filter(([key]) => key.startsWith('customerAddress.'))
-                  .map(([key, message]) => [key.slice('customerAddress.'.length), message]),
-              )}
+              idPrefix="billing-address"
+              title="Customer and cardholder billing address"
+              value={identity.billingAddress}
+              config={countryConfig}
+              errors={fieldErrors}
               disabled={isProcessing}
-              autoCompleteSection="shipping"
-              onChange={handleCustomerAddressChange}
+              autoCompleteSection="billing"
+              onChange={handleBillingAddressChange}
             />
           </div>
 
@@ -2231,186 +2008,6 @@ return (
                   <span className="bg-white px-2.5 text-slate-400">or pay by card</span>
                 </div>
               </div>
-            </div>
-          )}
-
-          {/* Third-Party Cardholder Toggle */}
-          <div>
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={isThirdPartyCard}
-                onChange={(e) => {
-                  setIsThirdPartyCard(e.target.checked);
-                  if (fieldErrors.cardholderEmail) {
-                    setFieldErrors((prev) => {
-                      const next = { ...prev };
-                      delete next.cardholderEmail;
-                      return next;
-                    });
-                  }
-                }}
-                disabled={isProcessing}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span className="text-sm font-medium text-slate-700">Card belongs to someone else</span>
-            </label>
-            {isThirdPartyCard ? (
-              <p className="mt-1.5 text-xs text-amber-700">
-                One-time charge. Use the cardholder&apos;s name and billing address.
-              </p>
-            ) : nameDiffersFromCustomer ? (
-              <p className="mt-1.5 text-xs text-indigo-700">
-                Names differ. Processed as a one-time charge.
-              </p>
-            ) : null}
-          </div>
-
-          {/* Cardholder Name */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <label htmlFor="cardholder_name" className="block text-sm font-medium text-slate-700">
-                Name on card <span className="text-red-500">*</span>
-              </label>
-              {!isThirdPartyCard &&
-                customerName.trim().length >= 2 &&
-                cardholderName.trim() !== customerName.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCardholderName(customerName.trim());
-                      if (fieldErrors.cardholderName) {
-                        setFieldErrors((prev) => {
-                          const next = { ...prev };
-                          delete next.cardholderName;
-                          return next;
-                        });
-                      }
-                    }}
-                    disabled={isProcessing}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors"
-                  >
-                    Same as customer
-                  </button>
-                )}
-            </div>
-            <input
-              id="cardholder_name"
-              type="text"
-              value={cardholderName}
-              onChange={(e) => {
-                setCardholderName(e.target.value);
-                if (fieldErrors.cardholderName) {
-                  setFieldErrors((prev) => {
-                    const next = { ...prev };
-                    delete next.cardholderName;
-                    return next;
-                  });
-                }
-              }}
-              className={getInputClass('cardholderName')}
-              placeholder="Full name as printed on card"
-              autoComplete="cc-name"
-              maxLength={70}
-              disabled={isProcessing}
-            />
-            {fieldErrors.cardholderName && (
-              <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderName}</p>
-            )}
-          </div>
-
-          {/* Cardholder Email & Phone */}
-          {showCardholderEmailField ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label htmlFor="cardholder_email" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                  <span>Cardholder email</span>
-                  <span className="text-xs font-normal text-slate-400">Optional</span>
-                </label>
-                <input
-                  id="cardholder_email"
-                  type="email"
-                  value={cardholderEmail}
-                  onChange={(e) => {
-                    setCardholderEmail(e.target.value);
-                    if (fieldErrors.cardholderEmail) {
-                      setFieldErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.cardholderEmail;
-                        return next;
-                      });
-                    }
-                  }}
-                  className={getInputClass('cardholderEmail')}
-                  placeholder="cardholder@example.com"
-                  disabled={isProcessing}
-                />
-                {fieldErrors.cardholderEmail ? (
-                  <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderEmail}</p>
-                ) : (
-                  <p className="mt-1 text-xs text-slate-400">Receipts go to customer email.</p>
-                )}
-              </div>
-
-              <div>
-                <label htmlFor="cardholder_phone" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                  <span>Phone</span>
-                  <span className="text-xs font-normal text-slate-400">Optional</span>
-                </label>
-                <input
-                  id="cardholder_phone"
-                  type="tel"
-                  value={cardholderPhone}
-                  onChange={(e) => {
-                    setCardholderPhone(e.target.value);
-                    if (fieldErrors.cardholderPhone) {
-                      setFieldErrors((prev) => {
-                        const next = { ...prev };
-                        delete next.cardholderPhone;
-                        return next;
-                      });
-                    }
-                  }}
-                  className={getInputClass('cardholderPhone')}
-                  placeholder={`${getCountryDialCode(country || 'SG')} 8123 4567`}
-                  autoComplete="tel"
-                  maxLength={24}
-                  disabled={isProcessing}
-                />
-                {fieldErrors.cardholderPhone && (
-                  <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderPhone}</p>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div>
-              <label htmlFor="cardholder_phone" className="mb-1.5 flex items-center justify-between text-sm font-medium text-slate-700">
-                <span>Phone</span>
-                <span className="text-xs font-normal text-slate-400">Optional</span>
-              </label>
-              <input
-                id="cardholder_phone"
-                type="tel"
-                value={cardholderPhone}
-                onChange={(e) => {
-                  setCardholderPhone(e.target.value);
-                  if (fieldErrors.cardholderPhone) {
-                    setFieldErrors((prev) => {
-                      const next = { ...prev };
-                      delete next.cardholderPhone;
-                      return next;
-                    });
-                  }
-                }}
-                className={getInputClass('cardholderPhone')}
-                placeholder={`${getCountryDialCode(country || 'SG')} 8123 4567`}
-                autoComplete="tel"
-                maxLength={24}
-                disabled={isProcessing}
-              />
-              {fieldErrors.cardholderPhone && (
-                <p className="mt-1 text-xs text-red-500">{fieldErrors.cardholderPhone}</p>
-              )}
             </div>
           )}
 
@@ -2515,32 +2112,6 @@ return (
             </div>
           </div>
 
-          {/* Unified Cardholder Billing Address */}
-          <div className="border-t border-slate-100 pt-4">
-            <AddressFields
-              idPrefix="billing-address"
-              title="Billing address"
-              value={{ country, street1, street2, city, state, postalCode }}
-              config={countryConfig}
-              errors={fieldErrors}
-              disabled={isProcessing}
-              autoCompleteSection="billing"
-              headerAction={
-                showSameBillingAddressButton ? (
-                  <button
-                    type="button"
-                    onClick={handleCopyCustomerAddressToBilling}
-                    disabled={isProcessing}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition-colors"
-                  >
-                    Same as customer
-                  </button>
-                ) : null
-              }
-              onChange={handleBillingAddressChange}
-              onCountryChange={handleCountryChange}
-            />
-          </div>
         </div>
 
         {/* Top Error Message Banner */}

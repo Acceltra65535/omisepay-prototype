@@ -184,19 +184,6 @@ function verifyOmiseSignature(
   return false;
 }
 
-const THREE_DS_REJECTED_MESSAGE =
-  '3D Secure 2.0 authentication is mandatory for all card payments. This card did not complete 3DS verification, so the authorization hold has been automatically reversed.';
-
-interface FinalizeChargeResult {
-  chargeData: any;
-  rejectedBy3DSGuard: boolean;
-  failureCode?: string | undefined;
-  failureMessage?: string | undefined;
-}
-
-// Per-charge in-process lock to avoid duplicate capture/reverse calls when webhook and 3DS return race
-const inFlightFinalizations = new Map<string, Promise<FinalizeChargeResult>>();
-
 function getChargeAuthenticatedBy(chargeData: any): string | null {
   const raw = chargeData?.authenticated_by;
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
@@ -205,177 +192,6 @@ function getChargeAuthenticatedBy(chargeData: any): string | null {
 function isCharge3DSAuthenticated(chargeData: any): boolean {
   const auth = (getChargeAuthenticatedBy(chargeData) || '').toUpperCase();
   return auth === '3DS' || auth === 'PASSKEY';
-}
-
-/**
- * Enforce mandatory 3DS on manual-capture (capture: false) card charges:
- * - Apple Pay is processed via native device biometric/cryptogram (non-3DS) and exempted here.
- * - Card charges that return authorized === true & !paid:
- *   * If authenticated_by is '3DS' or 'PASSKEY': POST /charges/:id/capture to settle.
- *   * Otherwise (non-3DS authorized): POST /charges/:id/reverse and reject transaction.
- */
-async function enforce3DSAndFinalizeCharge(
-  chargeData: any,
-  secretKey: string,
-  opts?: {
-    isApplePay?: boolean | undefined;
-    cachedEntry?: StoredChargeEntry | undefined;
-  },
-): Promise<FinalizeChargeResult> {
-  if (!chargeData?.id || !isSecretKeyReady(secretKey)) {
-    return { chargeData, rejectedBy3DSGuard: false };
-  }
-
-  const isApplePay = Boolean(
-    opts?.isApplePay ||
-    chargeData?.metadata?.payment_method === 'apple_pay' ||
-    opts?.cachedEntry?.paymentMethod === 'apple_pay',
-  );
-
-  if (
-    !OMISE_CONFIG.threeDS.required ||
-    !OMISE_CONFIG.threeDS.enforceManualCaptureGuard ||
-    isApplePay
-  ) {
-    return { chargeData, rejectedBy3DSGuard: false };
-  }
-
-  // If this charge was already reversed by our 3DS guard, preserve the rejection across subsequent polls
-  if (
-    opts?.cachedEntry?.failureCode === 'three_ds_authentication_required' &&
-    (chargeData.reversed === true ||
-      chargeData.status === 'reversed' ||
-      chargeData.status === 'failed')
-  ) {
-    return {
-      chargeData,
-      rejectedBy3DSGuard: true,
-      failureCode: 'three_ds_authentication_required',
-      failureMessage: opts.cachedEntry.failureMessage || THREE_DS_REJECTED_MESSAGE,
-    };
-  }
-
-  if (
-    chargeData.paid === true ||
-    chargeData.status === 'failed' ||
-    chargeData.status === 'expired' ||
-    chargeData.status === 'reversed' ||
-    chargeData.reversed === true ||
-    chargeData.authorized !== true
-  ) {
-    return { chargeData, rejectedBy3DSGuard: false };
-  }
-
-  const chargeId = String(chargeData.id);
-  const existingTask = inFlightFinalizations.get(chargeId);
-  if (existingTask) {
-    return existingTask;
-  }
-
-  const task = (async (): Promise<FinalizeChargeResult> => {
-    // 1. Authenticated via 3DS / PASSKEY -> capture funds if still capturable
-    if (isCharge3DSAuthenticated(chargeData)) {
-      if (chargeData.capturable === false) {
-        return { chargeData, rejectedBy3DSGuard: false };
-      }
-      try {
-        const captureRes = await fetch(
-          `https://api.omise.co/charges/${encodeURIComponent(chargeId)}/capture`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: getAuthHeader(secretKey),
-            },
-          },
-        );
-        const capturedData = await captureRes.json();
-        if (captureRes.ok && capturedData?.object === 'charge') {
-          return { chargeData: capturedData, rejectedBy3DSGuard: false };
-        }
-
-        // Handle race condition if another process/webhook captured it concurrently
-        const refetchRes = await fetch(
-          `https://api.omise.co/charges/${encodeURIComponent(chargeId)}`,
-          {
-            method: 'GET',
-            headers: { Authorization: getAuthHeader(secretKey) },
-          },
-        );
-        if (refetchRes.ok) {
-          const refetched = await refetchRes.json();
-          if (refetched?.object === 'charge' && refetched.paid === true) {
-            return { chargeData: refetched, rejectedBy3DSGuard: false };
-          }
-        }
-
-        console.error('3DS verified charge capture failed:', {
-          chargeId,
-          status: captureRes.status,
-          code: capturedData?.code,
-          message: capturedData?.message,
-        });
-      } catch (captureErr) {
-        console.error('3DS verified charge capture network error:', captureErr);
-      }
-      return { chargeData, rejectedBy3DSGuard: false };
-    }
-
-    // 2. Authorized WITHOUT 3DS -> automatically reverse the hold and reject
-    let finalData = chargeData;
-    try {
-      const reverseRes = await fetch(
-        `https://api.omise.co/charges/${encodeURIComponent(chargeId)}/reverse`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: getAuthHeader(secretKey),
-          },
-        },
-      );
-      const reversedData = await reverseRes.json();
-      if (reverseRes.ok && reversedData?.object === 'charge') {
-        finalData = reversedData;
-      } else {
-        const refetchRes = await fetch(
-          `https://api.omise.co/charges/${encodeURIComponent(chargeId)}`,
-          {
-            method: 'GET',
-            headers: { Authorization: getAuthHeader(secretKey) },
-          },
-        );
-        if (refetchRes.ok) {
-          const refetched = await refetchRes.json();
-          if (refetched?.object === 'charge') {
-            finalData = refetched;
-          }
-        }
-        console.warn('3DS guard reverse response:', {
-          chargeId,
-          status: reverseRes.status,
-          code: reversedData?.code,
-          message: reversedData?.message,
-        });
-      }
-    } catch (reverseErr) {
-      console.error('3DS guard reverse network error:', reverseErr);
-    }
-
-    return {
-      chargeData: finalData,
-      rejectedBy3DSGuard: true,
-      failureCode: 'three_ds_authentication_required',
-      failureMessage: THREE_DS_REJECTED_MESSAGE,
-    };
-  })();
-
-  inFlightFinalizations.set(chargeId, task);
-  try {
-    return await task;
-  } finally {
-    inFlightFinalizations.delete(chargeId);
-  }
 }
 
 /**
@@ -394,11 +210,6 @@ function formatChargeResponse(
     cardholderEmail?: string | undefined;
     isThirdPartyCard?: boolean | undefined;
     paymentMethod?: string | undefined;
-    authenticatedBy?: string | null | undefined;
-    reversed?: boolean | undefined;
-    forcedStatus?: string | undefined;
-    forcedFailureCode?: string | null | undefined;
-    forcedFailureMessage?: string | null | undefined;
     includeAuthRedirect?: boolean | undefined;
   },
 ) {
@@ -427,7 +238,7 @@ function formatChargeResponse(
       : metaThirdParty === true || metaThirdParty === 'true';
 
   const resolvedAuthenticatedBy =
-    getChargeAuthenticatedBy(chargeData) ?? opts?.authenticatedBy ?? null;
+    getChargeAuthenticatedBy(chargeData);
   const resolvedPaymentMethod =
     opts?.paymentMethod ||
     (typeof chargeData?.metadata?.payment_method === 'string' &&
@@ -439,20 +250,17 @@ function formatChargeResponse(
     id: chargeData.id,
     amount: chargeData.amount,
     currency: chargeData.currency,
-    status: opts?.forcedStatus || chargeData.status,
+    status: chargeData.status,
     authorized: chargeData.authorized,
     paid: chargeData.paid,
-    reversed:
-      typeof opts?.reversed === 'boolean'
-        ? opts.reversed
-        : Boolean(chargeData.reversed),
+    reversed: Boolean(chargeData.reversed),
     authenticated_by: resolvedAuthenticatedBy,
     three_ds_verified: isCharge3DSAuthenticated({
       authenticated_by: resolvedAuthenticatedBy,
     }),
     payment_method: resolvedPaymentMethod,
-    failure_code: opts?.forcedFailureCode ?? chargeData.failure_code ?? null,
-    failure_message: opts?.forcedFailureMessage ?? chargeData.failure_message ?? null,
+    failure_code: chargeData.failure_code ?? null,
+    failure_message: chargeData.failure_message ?? null,
     customer_id:
       opts?.customerId ||
       chargeData.customer ||
@@ -509,7 +317,7 @@ function buildUnsupportedBrandMessage(brand: string, currency: SupportedCurrency
 /**
  * Resolve an existing Omise Customer by email (cache -> Omise Search API) and attach the new card,
  * or create a new Customer entity when no existing record exists.
- * Stores strictly customer identity (never mixes third-party card billing addresses).
+ * Uses one customer and cardholder identity for the token and later charges.
  */
 async function resolveOrCreateCustomer(params: {
   secretKey: string;
@@ -901,7 +709,6 @@ const chargeApi = (): MiddlewareHandler => {
         supportedCurrencies: OMISE_CONFIG.supportedCurrencies,
         currencyConfigs: SUPPORTED_CURRENCIES,
         exchangeRates,
-        threeDSRequired: OMISE_CONFIG.threeDS.required,
         isConfigured: isPublicReady && isSecretReady,
         isPublicKeySet: isPublicReady,
         isSecretKeySet: isSecretReady,
@@ -991,21 +798,8 @@ const chargeApi = (): MiddlewareHandler => {
             }
           }
 
-          const cachedEntry = getPendingCharge(String(chargeData.id));
-          const finalized = await enforce3DSAndFinalizeCharge(chargeData, secretKey, {
-            cachedEntry,
-          });
-          const chargeForStore = finalized.rejectedBy3DSGuard
-            ? {
-              ...finalized.chargeData,
-              status: 'failed',
-              failure_code: finalized.failureCode,
-              failure_message: finalized.failureMessage,
-            }
-            : finalized.chargeData;
-
-          const updated = updateChargeFromWebhook(chargeForStore, event.id, event.key);
-          scheduleInvoiceEmail(chargeForStore, updated);
+          const updated = updateChargeFromWebhook(chargeData, event.id, event.key);
+          scheduleInvoiceEmail(chargeData, updated);
           console.info('Omise webhook processed:', {
             eventId: event.id,
             key: event.key,
@@ -1152,7 +946,7 @@ const chargeApi = (): MiddlewareHandler => {
     }
 
     // ──────────────────────────────────────────
-    // POST /api/charge — Create charge with mandatory 3DS
+    // POST /api/charge — Create a charge and support Omise 3DS redirects
     // ──────────────────────────────────────────
     if (c.req.path === '/api/charge' && c.req.method === 'POST') {
       const secretKey = getSecretKey();
@@ -1176,9 +970,7 @@ const chargeApi = (): MiddlewareHandler => {
           return_uri,
           client_ref,
           customer,
-          payer,
           invoice,
-          billing,
           is_apple_pay,
           card_brand,
         } = body;
@@ -1239,7 +1031,7 @@ const chargeApi = (): MiddlewareHandler => {
 
         if (!return_uri || typeof return_uri !== 'string') {
           return c.json(
-            { error: 'Missing return_uri (required for mandatory 3D Secure verification)' },
+            { error: 'Missing return_uri for the Omise 3DS return flow' },
             400,
           );
         }
@@ -1255,13 +1047,13 @@ const chargeApi = (): MiddlewareHandler => {
           const parsedReturnUrl = new URL(finalReturnUri);
           if (parsedReturnUrl.protocol !== 'http:' && parsedReturnUrl.protocol !== 'https:') {
             return c.json(
-              { error: 'Invalid return_uri: must be a valid HTTP/HTTPS URL for mandatory 3D Secure verification' },
+              { error: 'Invalid return_uri: must be a valid HTTP/HTTPS URL for the Omise 3DS return flow' },
               400,
             );
           }
         } catch {
           return c.json(
-            { error: 'Invalid return_uri: must be a valid HTTP/HTTPS URL for mandatory 3D Secure verification' },
+            { error: 'Invalid return_uri: must be a valid HTTP/HTTPS URL for the Omise 3DS return flow' },
             400,
           );
         }
@@ -1271,15 +1063,15 @@ const chargeApi = (): MiddlewareHandler => {
         const userAgent = getClientUserAgent(c);
         const acceptLanguage = getClientAcceptLanguage(c);
 
-        // Step 1: Resolve or Create Customer Entity (strictly for the customer, never binding third-party cards)
+        // Step 1: Resolve or create an Omise customer for the shared identity.
         let customerId: string | null = null;
         let cardId: string | null = null;
 
         const customerEmail = customer?.email ? String(customer.email).trim() : '';
         const customerName = customer?.name ? String(customer.name).trim() : '';
-        const cardholderName = payer?.cardholder_name ? String(payer.cardholder_name).trim() : '';
-        const cardholderEmail = payer?.cardholder_email ? String(payer.cardholder_email).trim() : '';
-        const cardholderPhone = payer?.cardholder_phone ? String(payer.cardholder_phone).trim() : '';
+        const cardholderName = customerName;
+        const cardholderEmail = customerEmail;
+        const cardholderPhone = customer?.phone ? String(customer.phone).trim() : '';
         const customerAddress = customer?.address;
         const normalizedCustomerAddress = customerAddress && typeof customerAddress === 'object'
           ? {
@@ -1292,37 +1084,35 @@ const chargeApi = (): MiddlewareHandler => {
           }
           : null;
 
-        if (!is_apple_pay) {
-          if (!normalizedCustomerAddress) {
-            return c.json({ error: 'Customer address is required' }, 400);
-          }
-          const customerAddressConfig = getCountryByCode(normalizedCustomerAddress.country);
-          const customerAddressValidation = validateAvsAddress(normalizedCustomerAddress, customerAddressConfig);
-          if (!customerAddressValidation.isValid) {
-            return c.json({ error: customerAddressValidation.firstError || 'Invalid customer address' }, 400);
-          }
+        if (!customerName || customerName.length < 2) {
+          return c.json({ error: 'Customer and cardholder name is required' }, 400);
+        }
+        if (!customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
+          return c.json({ error: 'A valid customer and cardholder email is required' }, 400);
+        }
+        if (!normalizedCustomerAddress) {
+          return c.json({ error: 'Customer and cardholder billing address is required' }, 400);
+        }
+        const customerAddressConfig = getCountryByCode(normalizedCustomerAddress.country);
+        const customerAddressValidation = validateAvsAddress(normalizedCustomerAddress, customerAddressConfig);
+        if (!customerAddressValidation.isValid) {
+          return c.json({ error: customerAddressValidation.firstError || 'Invalid customer and cardholder billing address' }, 400);
         }
 
-        if (cardholderEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardholderEmail)) {
-          return c.json({ error: 'Invalid cardholder email address' }, 400);
+        if (!cardholderPhone) {
+          return c.json({ error: 'Customer and cardholder phone is required' }, 400);
         }
-        if (cardholderPhone && !/^\+[1-9]\d{6,14}$/.test(cardholderPhone)) {
+        if (!/^\+[1-9]\d{6,14}$/.test(cardholderPhone)) {
           return c.json(
             {
               error:
-                'Invalid cardholder phone number. Use international E.164 format (e.g. +6581234567).',
+                'Invalid customer and cardholder phone number. Use international E.164 format (e.g. +6581234567).',
             },
             400,
           );
         }
 
-        const explicitThirdParty = Boolean(payer?.is_third_party_card);
-        const nameMismatchThirdParty = Boolean(
-          customerName &&
-          cardholderName &&
-          customerName.toLowerCase() !== cardholderName.toLowerCase(),
-        );
-        const isThirdPartyCard = explicitThirdParty || nameMismatchThirdParty;
+        const isThirdPartyCard = false;
 
         const invoiceNumber = invoice?.invoice_number ? String(invoice.invoice_number).trim() : '';
         const invoiceDesc = invoice?.description
@@ -1349,22 +1139,14 @@ const chargeApi = (): MiddlewareHandler => {
           cardId = custResult.cardId;
         }
 
-        // Step 2: Create Charge with mandatory return_uri & separated Customer / Cardholder context
-        // Enforce 3DS on standard cards via pre-authorization (capture: false):
-        // funds are only captured if Omise confirms authenticated_by is '3DS' or 'PASSKEY';
-        // otherwise the authorization hold is automatically reversed.
-        // Apple Pay uses native device biometric / cryptogram SCA and keeps capture: true.
-        const shouldEnforceManualCapture3DS =
-          OMISE_CONFIG.threeDS.required &&
-          OMISE_CONFIG.threeDS.enforceManualCaptureGuard &&
-          !is_apple_pay;
-
+        // Omise applies 3DS according to the merchant account configuration.
+        // Keep return_uri for accounts where Omise requires the 3DS redirect flow.
+        // Omitting capture uses Omise's default capture behavior.
         const chargePayload: Record<string, any> = {
           amount: amount,
           currency: finalCurrency,
           ref_id: client_ref,
           return_uri: finalReturnUri,
-          capture: shouldEnforceManualCapture3DS ? false : true,
           description: invoiceDesc,
           metadata: {
             invoice_number: invoiceNumber,
@@ -1384,13 +1166,11 @@ const chargeApi = (): MiddlewareHandler => {
             customer_address_postal_code: normalizedCustomerAddress?.postalCode || '',
             charge_currency: finalCurrency.toUpperCase(),
             payment_method: is_apple_pay ? 'apple_pay' : 'card',
-            three_ds_required: OMISE_CONFIG.threeDS.required,
-            three_ds_capture_guard: shouldEnforceManualCapture3DS,
-            billing_country: billing?.country || '',
-            billing_state: billing?.state || '',
-            billing_city: billing?.city || '',
-            billing_postal_code: billing?.postal_code || '',
-            billing_street: billing?.street1 || '',
+            billing_country: normalizedCustomerAddress?.country || '',
+            billing_state: normalizedCustomerAddress?.state || '',
+            billing_city: normalizedCustomerAddress?.city || '',
+            billing_postal_code: normalizedCustomerAddress?.postalCode || '',
+            billing_street: normalizedCustomerAddress?.street1 || '',
             client_ref: client_ref || '',
             client_ip: clientIp,
             user_agent: userAgent,
@@ -1457,13 +1237,10 @@ const chargeApi = (): MiddlewareHandler => {
           );
         }
 
-        const finalized = await enforce3DSAndFinalizeCharge(chargeData, secretKey, {
-          isApplePay: Boolean(is_apple_pay),
-        });
         const paymentMethod = is_apple_pay ? 'apple_pay' : 'card';
 
         // Persist charge & client_ref mapping to disk store
-          persistChargeState(finalized.chargeData, {
+        persistChargeState(chargeData, {
           clientRef: typeof client_ref === 'string' ? client_ref : undefined,
           customerId: customerId || undefined,
           invoiceNumber: invoiceNumber || undefined,
@@ -1473,33 +1250,16 @@ const chargeApi = (): MiddlewareHandler => {
           cardholderEmail: cardholderEmail || undefined,
           isThirdPartyCard,
           paymentMethod,
-          statusOverride: finalized.rejectedBy3DSGuard ? 'failed' : undefined,
-          failureCode: finalized.failureCode,
-          failureMessage: finalized.failureMessage,
           invoiceDescription: invoiceDesc || undefined,
         });
 
-        if (finalized.rejectedBy3DSGuard) {
-          return c.json(
-            {
-              error: finalized.failureMessage,
-              code: finalized.failureCode,
-              id: finalized.chargeData.id,
-              reversed: Boolean(finalized.chargeData.reversed),
-              authenticated_by: null,
-              three_ds_verified: false,
-            },
-            400,
-          );
-        }
-
         scheduleInvoiceEmail(
-          finalized.chargeData,
-          getPendingCharge(String(finalized.chargeData?.id || '')),
+          chargeData,
+          getPendingCharge(String(chargeData?.id || '')),
         );
 
         return c.json(
-            formatChargeResponse(finalized.chargeData, {
+          formatChargeResponse(chargeData, {
             clientRef: typeof client_ref === 'string' ? client_ref : undefined,
             customerId: customerId || undefined,
             invoiceNumber: invoiceNumber || undefined,
@@ -1585,18 +1345,14 @@ const chargeApi = (): MiddlewareHandler => {
             400,
           );
         }
-
-          const finalized = await enforce3DSAndFinalizeCharge(chargeData, secretKey, {
-            cachedEntry: entry,
-          });
           const resolvedPaymentMethod =
             entry.paymentMethod ||
-            (typeof finalized.chargeData?.metadata?.payment_method === 'string' &&
-              finalized.chargeData.metadata.payment_method
-              ? finalized.chargeData.metadata.payment_method
+            (typeof chargeData?.metadata?.payment_method === 'string' &&
+              chargeData.metadata.payment_method
+              ? chargeData.metadata.payment_method
               : 'card');
 
-          persistChargeState(finalized.chargeData, {
+        persistChargeState(chargeData, {
           clientRef: ref,
           customerId: entry.customerId,
           invoiceNumber: entry.invoiceNumber,
@@ -1606,15 +1362,12 @@ const chargeApi = (): MiddlewareHandler => {
           cardholderEmail: entry.cardholderEmail,
           isThirdPartyCard: entry.isThirdPartyCard,
           paymentMethod: resolvedPaymentMethod,
-          statusOverride: finalized.rejectedBy3DSGuard ? 'failed' : undefined,
-          failureCode: finalized.failureCode,
-          failureMessage: finalized.failureMessage,
           invoiceDescription: entry.invoiceDescription,
         });
-        scheduleInvoiceEmail(finalized.chargeData, getPendingCharge(entry.chargeId));
+        scheduleInvoiceEmail(chargeData, getPendingCharge(entry.chargeId));
 
         return c.json(
-            formatChargeResponse(finalized.chargeData, {
+            formatChargeResponse(chargeData, {
             customerId: entry.customerId,
             invoiceNumber: entry.invoiceNumber,
             invoiceDescription: entry.invoiceDescription,
@@ -1624,9 +1377,6 @@ const chargeApi = (): MiddlewareHandler => {
             cardholderEmail: entry.cardholderEmail,
             isThirdPartyCard: entry.isThirdPartyCard,
             paymentMethod: resolvedPaymentMethod,
-            forcedStatus: finalized.rejectedBy3DSGuard ? 'failed' : undefined,
-            forcedFailureCode: finalized.failureCode,
-            forcedFailureMessage: finalized.failureMessage,
           }),
         );
       } catch (err: any) {
@@ -1684,17 +1434,14 @@ const chargeApi = (): MiddlewareHandler => {
         }
 
         const cached = getPendingCharge(chargeId);
-          const finalized = await enforce3DSAndFinalizeCharge(chargeData, secretKey, {
-            cachedEntry: cached,
-          });
           const resolvedPaymentMethod =
             cached?.paymentMethod ||
-            (typeof finalized.chargeData?.metadata?.payment_method === 'string' &&
-              finalized.chargeData.metadata.payment_method
-              ? finalized.chargeData.metadata.payment_method
+            (typeof chargeData?.metadata?.payment_method === 'string' &&
+              chargeData.metadata.payment_method
+              ? chargeData.metadata.payment_method
               : 'card');
 
-          persistChargeState(finalized.chargeData, {
+        persistChargeState(chargeData, {
           clientRef: cached?.clientRef,
           customerId: cached?.customerId,
           invoiceNumber: cached?.invoiceNumber,
@@ -1704,15 +1451,12 @@ const chargeApi = (): MiddlewareHandler => {
           cardholderEmail: cached?.cardholderEmail,
           isThirdPartyCard: cached?.isThirdPartyCard,
           paymentMethod: resolvedPaymentMethod,
-          statusOverride: finalized.rejectedBy3DSGuard ? 'failed' : undefined,
-          failureCode: finalized.failureCode,
-          failureMessage: finalized.failureMessage,
           invoiceDescription: cached?.invoiceDescription,
         });
-        scheduleInvoiceEmail(finalized.chargeData, getPendingCharge(chargeId));
+        scheduleInvoiceEmail(chargeData, getPendingCharge(chargeId));
 
         return c.json(
-            formatChargeResponse(finalized.chargeData, {
+            formatChargeResponse(chargeData, {
             customerId: cached?.customerId,
             invoiceNumber: cached?.invoiceNumber,
             invoiceDescription: cached?.invoiceDescription,
@@ -1722,9 +1466,6 @@ const chargeApi = (): MiddlewareHandler => {
             cardholderEmail: cached?.cardholderEmail,
             isThirdPartyCard: cached?.isThirdPartyCard,
             paymentMethod: resolvedPaymentMethod,
-            forcedStatus: finalized.rejectedBy3DSGuard ? 'failed' : undefined,
-            forcedFailureCode: finalized.failureCode,
-            forcedFailureMessage: finalized.failureMessage,
           }),
         );
       } catch (err: any) {
