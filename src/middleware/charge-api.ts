@@ -31,6 +31,7 @@ import { sendInvoiceEmail } from '../utils/invoice-email';
 import { getExchangeRates } from '../utils/fx-rates';
 import { getCountryByCode } from '../config/countries';
 import { validateAvsAddress } from '../utils/avs';
+import { classifyChargeOutcome } from '../utils/charge-status';
 
 /**
  * Helper to dynamically load keys from .env if process.env hasn't loaded them
@@ -210,6 +211,7 @@ function formatChargeResponse(
     cardholderEmail?: string | undefined;
     isThirdPartyCard?: boolean | undefined;
     paymentMethod?: string | undefined;
+    authenticatedBy?: string | null | undefined;
     includeAuthRedirect?: boolean | undefined;
   },
 ) {
@@ -238,7 +240,7 @@ function formatChargeResponse(
       : metaThirdParty === true || metaThirdParty === 'true';
 
   const resolvedAuthenticatedBy =
-    getChargeAuthenticatedBy(chargeData);
+    getChargeAuthenticatedBy(chargeData) ?? opts?.authenticatedBy ?? null;
   const resolvedPaymentMethod =
     opts?.paymentMethod ||
     (typeof chargeData?.metadata?.payment_method === 'string' &&
@@ -530,9 +532,6 @@ function persistChargeState(
     cardholderEmail?: string | undefined;
     isThirdPartyCard?: boolean | undefined;
     paymentMethod?: string | undefined;
-    statusOverride?: string | undefined;
-    failureCode?: string | null | undefined;
-    failureMessage?: string | null | undefined;
     invoiceDescription?: string | undefined;
   },
 ): void {
@@ -596,19 +595,17 @@ function persistChargeState(
       (typeof chargeData.description === 'string' ? chargeData.description : undefined),
     amount: typeof chargeData.amount === 'number' ? chargeData.amount : undefined,
     currency: typeof chargeData.currency === 'string' ? chargeData.currency : undefined,
-    status:
-      opts?.statusOverride ||
-      (typeof chargeData.status === 'string' ? chargeData.status : undefined),
+    status: typeof chargeData.status === 'string' ? chargeData.status : undefined,
     paid: typeof chargeData.paid === 'boolean' ? chargeData.paid : undefined,
     authorized: typeof chargeData.authorized === 'boolean' ? chargeData.authorized : undefined,
-    failureCode: opts?.failureCode ?? chargeData.failure_code ?? existing?.failureCode ?? null,
-    failureMessage: opts?.failureMessage ?? chargeData.failure_message ?? existing?.failureMessage ?? null,
+    failureCode: chargeData.failure_code ?? existing?.failureCode ?? null,
+    failureMessage: chargeData.failure_message ?? existing?.failureMessage ?? null,
   });
 }
 
 function scheduleInvoiceEmail(chargeData: any, entry?: StoredChargeEntry): void {
-  if (chargeData?.status !== 'successful' || chargeData?.paid !== true) return;
-  if (entry?.status && entry.status !== 'successful') return;
+  if (classifyChargeOutcome(chargeData?.status, chargeData?.paid, chargeData?.reversed) !== 'paid') return;
+  if (entry && classifyChargeOutcome(entry.status, entry.paid, entry.reversed) !== 'paid') return;
 
   const smtp = readSmtpConfig(getEnvValue);
   if (smtp.kind !== 'configured') return;
@@ -1312,9 +1309,9 @@ const chargeApi = (): MiddlewareHandler => {
           if (searchRes.ok) {
             const searchData = (await searchRes.json()) as { data?: any[] };
             if (Array.isArray(searchData?.data) && searchData.data.length > 0) {
-              const matched =
-                searchData.data.find((ch) => ch?.metadata?.client_ref === ref) ||
-                searchData.data[0];
+              const matched = searchData.data.find(
+                (ch) => ch?.metadata?.client_ref === ref || ch?.ref_id === ref,
+              );
               if (matched?.id) {
                 persistChargeState(matched, { clientRef: ref });
                 entry = getPendingCharge(ref);
@@ -1377,6 +1374,7 @@ const chargeApi = (): MiddlewareHandler => {
             cardholderEmail: entry.cardholderEmail,
             isThirdPartyCard: entry.isThirdPartyCard,
             paymentMethod: resolvedPaymentMethod,
+            authenticatedBy: entry.authenticatedBy,
           }),
         );
       } catch (err: any) {
@@ -1466,6 +1464,7 @@ const chargeApi = (): MiddlewareHandler => {
             cardholderEmail: cached?.cardholderEmail,
             isThirdPartyCard: cached?.isThirdPartyCard,
             paymentMethod: resolvedPaymentMethod,
+            authenticatedBy: cached?.authenticatedBy,
           }),
         );
       } catch (err: any) {

@@ -19,6 +19,7 @@ import {
   type SupportedCurrency,
 } from '../config/omise';
 import type { ExchangeRatesData } from '../utils/fx-rates';
+import { classifyChargeOutcome } from '../utils/charge-status';
 
 type PaymentStatus =
   | 'idle'
@@ -306,9 +307,9 @@ export function getAuthenticationBadge(
     return { label: `✓ ${result.authenticated_by}`, tone: 'emerald' };
   }
   if (result.payment_method === 'apple_pay') {
-    return { label: '✓ Apple Pay (Device Biometric)', tone: 'emerald' };
+    return { label: '✓ Apple Pay (Device Authorization)', tone: 'emerald' };
   }
-  return { label: '⚠ Not 3DS Authenticated', tone: 'amber' };
+  return { label: 'Issuer authentication not reported', tone: 'amber' };
 }
 
 export const LAST_CHARGE_STORAGE_KEY = 'omise_last_charge_id';
@@ -338,6 +339,15 @@ function clearStoredLastChargeId(): void {
   } catch {
     // Ignore storage access errors
   }
+}
+
+function getTerminalPaymentMessage(result: Pick<ChargeResult, 'status' | 'failure_code' | 'failure_message'>): string {
+  if (result.failure_message) return result.failure_message;
+  if (result.status === 'reversed') return 'Omise reports that this charge authorization was reversed.';
+  if (result.status === 'expired') return 'This payment authorization expired before completion.';
+  return result.failure_code
+    ? `Payment was not completed (${result.failure_code}).`
+    : 'The issuer or Omise did not approve this payment.';
 }
 
 function normalizeInternationalPhone(raw: string): string {
@@ -815,6 +825,9 @@ export const PaymentForm = () => {
       setStatus('verifying');
       verifyCharge(`/api/charge/ref/${ref}`);
       window.history.replaceState({}, '', window.location.pathname);
+    } else if (sessionChargeId?.startsWith('ref:')) {
+      setStatus('verifying');
+      verifyCharge(`/api/charge/ref/${sessionChargeId.slice(4)}`);
     } else if (sessionChargeId && sessionChargeId.startsWith('chrg_')) {
       setStatus('verifying');
       verifyCharge(`/api/charge/${sessionChargeId}`);
@@ -850,32 +863,27 @@ export const PaymentForm = () => {
       }
 
       setChargeResult(data);
+      const outcome = classifyChargeOutcome(data.status, data.paid, data.reversed);
 
-      if (data.status === 'successful' && data.paid) {
+      if (outcome === 'paid') {
+        setError('');
         setStatus('success');
         clearStoredLastChargeId();
-      } else if (data.status === 'failed' || data.status === 'reversed') {
-        setError(
-          data.failure_message ||
-          `Payment declined (${data.failure_code || (data.status === 'reversed' ? 'charge_reversed' : 'transaction_declined')})`,
+      } else if (outcome === 'terminal_failure') {
+        setError(getTerminalPaymentMessage(data));
+        setStatus('failed');
+        clearStoredLastChargeId();
+      } else if (attempt <= 5) {
+        verifyTimerRef.current = setTimeout(
+          () => verifyCharge(endpoint, attempt + 1, activeRunId),
+          2000,
         );
-        setStatus('failed');
-        clearStoredLastChargeId();
-      } else if (data.status === 'pending') {
-        if (attempt <= 5) {
-          verifyTimerRef.current = setTimeout(
-            () => verifyCharge(endpoint, attempt + 1, activeRunId),
-            2000,
-          );
-        } else {
-          setError('');
-          setStatus('pending');
-          clearStoredLastChargeId();
-        }
       } else {
-        setError(`Unexpected charge status: ${data.status}`);
-        setStatus('failed');
-        clearStoredLastChargeId();
+        const mismatch = data.status === 'successful' && data.paid !== true;
+        setError(mismatch
+          ? 'Omise has not confirmed that this charge is paid. Do not submit another payment.'
+          : 'The latest charge status is not final. Do not submit another payment. Refresh the status later.');
+        setStatus('pending');
       }
     } catch (err: any) {
       if (activeRunId !== verifyRunIdRef.current) {
@@ -887,9 +895,8 @@ export const PaymentForm = () => {
           2000,
         );
       } else {
-        setError(err.message || 'Failed to verify payment');
-        setStatus('failed');
-        clearStoredLastChargeId();
+        setError('We could not confirm the latest charge status. The payment may still be processing. Do not submit another payment; refresh the status later.');
+        setStatus('pending');
       }
     }
   }
@@ -1060,6 +1067,11 @@ export const PaymentForm = () => {
       setError('Enter the same customer and cardholder name, email, and billing address before using Apple Pay.');
       return;
     }
+    const applePayAddress = validateAvsAddress(identity.billingAddress, countryConfig);
+    if (!applePayAddress.isValid) {
+      setError(applePayAddress.firstError || 'Enter a valid billing address before using Apple Pay.');
+      return;
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identity.email.trim())) {
       setError('Please enter a valid customer email address before using Apple Pay.');
       return;
@@ -1101,6 +1113,7 @@ export const PaymentForm = () => {
         };
 
         session.onpaymentauthorized = async (event: any) => {
+          let paymentRef: string | null = null;
           try {
             setStatus('tokenizing');
 
@@ -1127,6 +1140,14 @@ export const PaymentForm = () => {
                 formData.append('tokenization[merchant_id]', merchantId);
                 // Apple Pay reports "Visa" / "MasterCard" / "JCB", which match Omise's brand names.
                 formData.append('tokenization[brand]', event.payment.token.paymentMethod?.network || '');
+                formData.append('tokenization[billing_name]', identity.name.trim());
+                formData.append('tokenization[billing_phone_number]', normalizedApplePayPhone);
+                formData.append('tokenization[billing_country]', identity.billingAddress.country);
+                formData.append('tokenization[billing_street1]', identity.billingAddress.street1.trim());
+                formData.append('tokenization[billing_city]', identity.billingAddress.city.trim());
+                if (identity.billingAddress.street2.trim()) formData.append('tokenization[billing_street2]', identity.billingAddress.street2.trim());
+                if (identity.billingAddress.state.trim()) formData.append('tokenization[billing_state]', identity.billingAddress.state.trim());
+                if (identity.billingAddress.postalCode.trim()) formData.append('tokenization[billing_postal_code]', identity.billingAddress.postalCode.trim());
                 formData.append(
                   'tokenization[data]',
                   typeof paymentData === 'string' ? paymentData : JSON.stringify(paymentData),
@@ -1152,6 +1173,8 @@ export const PaymentForm = () => {
 
             setStatus('charging');
             const clientRef = `om_ref_${window.crypto.randomUUID()}`;
+            paymentRef = clientRef;
+            saveStoredLastChargeId(`ref:${clientRef}`);
             const returnUri = window.location.origin + window.location.pathname + '?ref=' + clientRef;
             const applePayNetwork = String(event.payment.token.paymentMethod?.network || '').toLowerCase();
 
@@ -1188,37 +1211,54 @@ export const PaymentForm = () => {
 
           const chargeData = await chargeResponse.json();
           if (!chargeResponse.ok) {
+            if (chargeResponse.status < 500) {
+              clearStoredLastChargeId();
+              paymentRef = null;
+            }
             throw new Error((chargeData as any).error || 'Payment processing failed');
           }
 
-          if (chargeData.authorize_uri && (!chargeData.paid || chargeData.status === 'pending')) {
-            session.completePayment({ status: (window as any).ApplePaySession.STATUS_SUCCESS });
-            setStatus('awaiting_3ds');
-            saveStoredLastChargeId(chargeData.id);
-            window.location.href = chargeData.authorize_uri;
-            return;
-          }
-
-          session.completePayment({ status: (window as any).ApplePaySession.STATUS_SUCCESS });
+          const outcome = classifyChargeOutcome(chargeData.status, chargeData.paid, chargeData.reversed);
           setChargeResult(chargeData);
-          if (chargeData.status === 'successful' && chargeData.paid) {
+          if (outcome === 'paid') {
+            session.completePayment({ status: (window as any).ApplePaySession.STATUS_SUCCESS });
             clearStoredLastChargeId();
             setStatus('success');
-          } else if (chargeData.status === 'failed' || chargeData.status === 'reversed') {
+          } else if (outcome === 'terminal_failure') {
+            session.completePayment({ status: (window as any).ApplePaySession.STATUS_FAILURE });
             clearStoredLastChargeId();
             setStatus('failed');
-            setError(chargeData.failure_message || 'Payment failed');
+            setError(getTerminalPaymentMessage(chargeData));
+          } else if (chargeData.authorize_uri) {
+            session.completePayment({ status: (window as any).ApplePaySession.STATUS_SUCCESS });
+            saveStoredLastChargeId(chargeData.id || `ref:${clientRef}`);
+            setStatus('awaiting_3ds');
+            window.location.href = chargeData.authorize_uri;
           } else {
-            saveStoredLastChargeId(chargeData.id);
+            session.completePayment({ status: (window as any).ApplePaySession.STATUS_FAILURE });
+            saveStoredLastChargeId(chargeData.id || `ref:${clientRef}`);
+            lastVerifyEndpointRef.current = chargeData.id
+              ? `/api/charge/${chargeData.id}`
+              : `/api/charge/ref/${clientRef}`;
+            setError('Omise has not confirmed the final payment status. Do not submit another payment.');
             setStatus('verifying');
-            verifyCharge(`/api/charge/${chargeData.id}`);
+            verifyCharge(lastVerifyEndpointRef.current);
           }
         } catch (err: any) {
           console.error('Apple Pay Error:', err);
-          clearStoredLastChargeId();
           session.completePayment({ status: (window as any).ApplePaySession.STATUS_FAILURE });
-          setError(friendlyBrandError(err.message || 'Apple Pay transaction failed', currency));
-          setStatus('idle');
+          if (paymentRef) {
+            const endpoint = `/api/charge/ref/${paymentRef}`;
+            lastVerifyEndpointRef.current = endpoint;
+            setChargeResult(null);
+            setError('We could not confirm the charge response. The payment may still be processing. Do not submit another payment.');
+            setStatus('verifying');
+            verifyCharge(endpoint);
+          } else {
+            clearStoredLastChargeId();
+            setError(friendlyBrandError(err.message || 'Apple Pay transaction failed', currency));
+            setStatus('idle');
+          }
         }
       };
 
@@ -1270,6 +1310,7 @@ export const PaymentForm = () => {
       const expiryParts = expiry.split('/');
       const expirationMonth = parseInt(expiryParts[0]!, 10);
       const expirationYear = 2000 + parseInt(expiryParts[1]!, 10);
+      let paymentRef: string | null = null;
 
       try {
         // Step 1: Normalize AVS address and create secure token with Omise.js
@@ -1335,6 +1376,8 @@ export const PaymentForm = () => {
         }
 
         const clientRef = `om_ref_${window.crypto.randomUUID()}`;
+        paymentRef = clientRef;
+        saveStoredLastChargeId(`ref:${clientRef}`);
         const returnUri =
           window.location.origin + window.location.pathname + '?ref=' + clientRef;
 
@@ -1371,41 +1414,54 @@ export const PaymentForm = () => {
         const chargeData: ChargeResult = await chargeResponse.json();
 
         if (!chargeResponse.ok) {
+          if (chargeResponse.status < 500) {
+            clearStoredLastChargeId();
+            paymentRef = null;
+          }
           throw new Error(
             (chargeData as any).error || 'Payment processing failed',
           );
         }
 
-        // Step 3: Follow Omise authorization redirects when required
-        if (chargeData.authorize_uri && (!chargeData.paid || chargeData.status === 'pending')) {
+        // A payment is successful only after Omise reports status=successful and paid=true.
+        const outcome = classifyChargeOutcome(chargeData.status, chargeData.paid, chargeData.reversed);
+        setChargeResult(chargeData);
+        if (outcome === 'paid') {
+          clearStoredLastChargeId();
+          setStatus('success');
+        } else if (outcome === 'terminal_failure') {
+          clearStoredLastChargeId();
+          paymentRef = null;
+          setError(getTerminalPaymentMessage(chargeData));
+          setStatus('failed');
+        } else if (chargeData.authorize_uri) {
+          saveStoredLastChargeId(chargeData.id || `ref:${clientRef}`);
           setStatus('awaiting_3ds');
-          saveStoredLastChargeId(chargeData.id);
           const redirectUri = chargeData.authorize_uri;
           setTimeout(() => {
             window.location.href = redirectUri;
           }, 800);
-        } else if (chargeData.status === 'successful' && chargeData.paid) {
-          clearStoredLastChargeId();
-          setChargeResult(chargeData);
-          setStatus('success');
-        } else if (chargeData.status === 'pending') {
-          saveStoredLastChargeId(chargeData.id);
-          setChargeResult(chargeData);
-          setStatus('verifying');
-          verifyCharge(`/api/charge/${chargeData.id}`);
-        } else if (chargeData.status === 'failed' || chargeData.status === 'reversed') {
-          clearStoredLastChargeId();
-          throw new Error(
-            chargeData.failure_message ||
-            `Payment declined (${chargeData.failure_code || (chargeData.status === 'reversed' ? 'charge_reversed' : 'declined')})`,
-          );
         } else {
-          clearStoredLastChargeId();
-          throw new Error(`Unexpected charge status: ${chargeData.status}`);
+          saveStoredLastChargeId(chargeData.id || `ref:${clientRef}`);
+          const endpoint = chargeData.id
+            ? `/api/charge/${chargeData.id}`
+            : `/api/charge/ref/${clientRef}`;
+          lastVerifyEndpointRef.current = endpoint;
+          setStatus('verifying');
+          verifyCharge(endpoint);
         }
       } catch (err: any) {
-        setError(friendlyBrandError(err.message || 'An unexpected error occurred during payment.', currency));
-        setStatus('idle');
+        if (paymentRef) {
+          const endpoint = `/api/charge/ref/${paymentRef}`;
+          lastVerifyEndpointRef.current = endpoint;
+          setChargeResult(null);
+          setError('We could not confirm the charge response. The payment may still be processing. Do not submit another payment.');
+          setStatus('verifying');
+          verifyCharge(endpoint);
+        } else {
+          setError(friendlyBrandError(err.message || 'An unexpected error occurred during payment.', currency));
+          setStatus('idle');
+        }
       }
     },
     [
@@ -1527,7 +1583,7 @@ if (status === 'pending') {
         </div>
         <h3 className="mb-2 text-xl font-bold text-slate-900">Payment Pending — Do Not Pay Again</h3>
         <p className="mb-5 text-sm text-slate-600">
-          Your bank is still confirming this charge. Refresh the status below before retrying.
+          Omise has not confirmed the final charge status yet. Do not submit another payment. Refresh the status below.
         </p>
         {chargeResult && (
           <div className="mb-6 space-y-2 rounded-xl border border-amber-200/80 bg-white/80 p-4 text-left text-xs sm:text-sm">
@@ -1557,6 +1613,10 @@ if (status === 'pending') {
             </div>
           </div>
         )}
+        {error && <p className="mb-4 text-sm text-amber-800">{error}</p>}
+        {!chargeResult && getStoredLastChargeId() && (
+          <p className="mb-4 text-xs text-slate-500">Payment reference: <span className="font-mono">{getStoredLastChargeId()?.replace(/^ref:/, '')}</span></p>
+        )}
         <div className="flex flex-col sm:flex-row gap-3">
           <button
             type="button"
@@ -1564,13 +1624,6 @@ if (status === 'pending') {
             className="flex-1 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-md transition-all hover:bg-indigo-700 active:scale-[0.98]"
           >
             Refresh Status
-          </button>
-          <button
-            type="button"
-            onClick={handleReset}
-            className="flex-1 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-medium text-slate-700 transition-all hover:bg-slate-50 active:scale-[0.98]"
-          >
-            Start New Payment
           </button>
         </div>
       </div>
@@ -1737,7 +1790,7 @@ if (status === 'failed') {
           </svg>
         </div>
         <h3 className="mb-2 text-2xl font-bold text-red-800">
-          Payment Declined
+          Payment Not Completed
         </h3>
         <p className="mb-4 text-sm text-red-600">{error}</p>
         {chargeResult && (

@@ -298,13 +298,7 @@ export function updateChargeFromWebhook(
     invoiceDescription: existing?.invoiceDescription || (typeof chargeData.description === 'string' ? chargeData.description : undefined),
     amount: typeof chargeData.amount === 'number' ? chargeData.amount : existing?.amount,
     currency: typeof chargeData.currency === 'string' ? chargeData.currency : existing?.currency,
-    status:
-      existing?.failureCode === 'three_ds_authentication_required' &&
-        (chargeData.reversed || chargeData.status === 'reversed')
-        ? 'failed'
-        : typeof chargeData.status === 'string'
-          ? chargeData.status
-          : existing?.status,
+    status: typeof chargeData.status === 'string' ? chargeData.status : existing?.status,
     paid: typeof chargeData.paid === 'boolean' ? chargeData.paid : existing?.paid,
     authorized: typeof chargeData.authorized === 'boolean' ? chargeData.authorized : existing?.authorized,
     failureCode: chargeData.failure_code ?? existing?.failureCode ?? null,
